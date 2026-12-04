@@ -1,0 +1,85 @@
+[
+    {
+        "id": 1784615187,
+        "username": "Arya",
+        "password": "$2y$10$qevHvHMwhhMihMchJ8Rx4eNXbZ0Wa.JWn7acfRKIXiq9P2DCzX4pq",
+        "role": "admin",
+        "liked": [
+            "video_6a5e5febb1d81.mp4",
+            "video_6a5e58546ce8d.mp4",
+            "video_6a5e16ab89a72.mp4"
+        ],
+        "saved": [],
+        "liked_videos": [
+            "video_6a5e58546ce8d.mp4",
+            "video_6a5e16ab89a72.mp4",
+            "video_6a5fc9eb41ce3.mp4",
+            "video_6a5e5febb1d81.mp4",
+            "video_20261204_140353_9dfebcb5f6e446.mp4"
+        ],
+        "saved_videos": [
+            "video_6a5e5febb1d81.mp4",
+            "video_20261204_140353_9dfebcb5f6e446.mp4"
+        ],
+        "liked_music": [
+            "music_20261204_140642_715a748fd9fc.mp3"
+        ],
+        "saved_music": [
+            "music_20261204_140642_715a748fd9fc.mp3"
+        ],
+        "profile_image": "uploads\/profile\/avatar_3574c010eb6aa60c5516ba04.jpg",
+        "token": "57499bacd53a1b6b4f13a1fdb238914d0d54c84c7b8a1afeb07cc7bc473b516f"
+    },
+    {
+        "id": 1784666481,
+        "username": "Aryo",
+        "password": "$2y$10$8RjkfmhJxIhxnaBf6QYoW.nJQWUIjS7F.vtywSLYJzg9Oh0c7HB0m",
+        "role": "user",
+        "token": "90d730d8a0ad26adecc94a7f8b642183cbf4ca320c917aa8259d82e2c5746349",
+        "liked_videos": [],
+        "saved_videos": [],
+        "liked_music": [],
+        "saved_music": [],
+        "liked": [],
+        "saved": []
+    },
+    {
+        "id": 1784846546,
+        "username": "ABC",
+        "password": "$2y$10$oDrWyR4woucMCYo5QFxOS.ecuq2TNfu5Oq0Ms5aNWCmizUZWQq2sy",
+        "role": "user",
+        "token": "f7955d2d898cbda116bd32e4351a9bf6c53ad426e40f57b4ba8715c7ba16ef6c",
+        "liked_videos": [],
+        "saved_videos": [],
+        "liked_music": [],
+        "saved_music": [],
+        "liked": [],
+        "saved": []
+    },
+    {
+        "id": 1784849069,
+        "username": "F.P.S",
+        "password": "$2y$10$sftEy8Gxq8WXIekPsfuMreAmoY.OCFzfn1bQB20ssRBCewMtryOAu",
+        "role": "user",
+        "token": "b86587bf9c8cb47a8df2157d907e9e6df0fd20c4440eeff87e99ebe8608ad7da",
+        "liked_videos": [],
+        "saved_videos": [],
+        "liked_music": [],
+        "saved_music": [],
+        "liked": [],
+        "saved": []
+    },
+    {
+        "id": 1784980448,
+        "username": "AP",
+        "password": "$2y$10$6v4TUZkG.Nx1i25A2iOJG.l5sZ98KM6SXyYohKR.da0OpsBv3mRKW",
+        "role": "user",
+        "token": "e17c245fd440e666683add8c5b43f3b987781829c4a2cfb50418149f114cb9a2",
+        "liked_videos": [],
+        "saved_videos": [],
+        "liked_music": [],
+        "saved_music": [],
+        "liked": [],
+        "saved": []
+    }
+]
