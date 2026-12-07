@@ -1,407 +1,67 @@
-﻿
 <?php
+require_once __DIR__ . '/auth.php';
+require_once __DIR__ . '/config.php';
 
-require "auth.php";
-require "config.php";
+if (!$isLoggedIn) { header('Location: login.php'); exit; }
+if (($currentUser['role'] ?? '') !== 'admin') { http_response_code(403); exit('Access Denied'); }
 
-/* =========================
-   ACCESS
-========================= */
+$id = trim((string)($_GET['id'] ?? ''));
+if ($id === '') { header('Location: pending.php'); exit; }
 
-if (!$isLoggedIn) {
-    header("Location: login.php");
+function approveVideoError($message) {
+    $message = htmlspecialchars($message, ENT_QUOTES, 'UTF-8');
+    echo '<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="style.css?v=3"><title>Approval Error</title></head><body><div class="container"><div class="upload-box"><h2>⚠️ Approval Error</h2><p>'.$message.'</p><a class="back-btn" href="pending.php">Back to Pending Uploads</a></div></div></body></html>';
     exit;
 }
 
-if (($currentUser["role"] ?? "") !== "admin") {
-    http_response_code(403);
-    exit("Access Denied");
-}
+try {
+    $pdo->beginTransaction();
+    $stmt = $pdo->prepare('SELECT * FROM pending_videos WHERE id = ? LIMIT 1 FOR UPDATE');
+    $stmt->execute([$id]);
+    $video = $stmt->fetch(PDO::FETCH_ASSOC);
+    if (!$video) { $pdo->rollBack(); header('Location: pending.php'); exit; }
 
-/* =========================
-   THEME
-========================= */
+    $categoryName = trim((string)$video['category_name']) ?: 'Uncategorized';
+    $subcategoryName = trim((string)$video['subcategory_name']) ?: 'General';
 
-$theme = $_COOKIE["theme"] ?? "dark";
+    $findCategory = $pdo->prepare('SELECT id FROM categories WHERE name = ? AND parent_id IS NULL ORDER BY id LIMIT 1');
+    $findCategory->execute([$categoryName]);
+    $categoryId = $findCategory->fetchColumn();
+    if ($categoryId === false) {
+        $insertCategory = $pdo->prepare('INSERT INTO categories (name,parent_id,cover_path,sort_order) VALUES (?,NULL,\'\',0)');
+        $insertCategory->execute([$categoryName]);
+        $categoryId = (int)$pdo->lastInsertId();
+    } else { $categoryId = (int)$categoryId; }
 
-$allowedThemes = ["dark", "red", "blue", "purple", "light"];
+    $findSub = $pdo->prepare('SELECT id FROM categories WHERE name = ? AND parent_id = ? ORDER BY id LIMIT 1');
+    $findSub->execute([$subcategoryName, $categoryId]);
+    $subcategoryId = $findSub->fetchColumn();
+    if ($subcategoryId === false) {
+        $insertSub = $pdo->prepare('INSERT INTO categories (name,parent_id,cover_path,sort_order) VALUES (?,?,\'\',0)');
+        $insertSub->execute([$subcategoryName, $categoryId]);
+        $subcategoryId = (int)$pdo->lastInsertId();
+    } else { $subcategoryId = (int)$subcategoryId; }
 
-if (!in_array($theme, $allowedThemes, true)) {
-    $theme = "dark";
-}
+    $existing = $pdo->prepare('SELECT id,uploader_id,uploader_username FROM videos WHERE id = ? OR file = ? LIMIT 1 FOR UPDATE');
+    $existing->execute([(string)$video['id'], (string)$video['file']]);
+    $existingVideo = $existing->fetch(PDO::FETCH_ASSOC);
 
-/* =========================
-   FILE PATHS
-========================= */
-
-$pendingPath = $pendingFile ?? "pending.json";
-$dataPath = $dataFile ?? "data.json";
-$categoryPath = $categoryFile ?? "categories.json";
-
-/* =========================
-   ERROR PAGE
-========================= */
-
-function approveVideoError($message, $theme)
-{
-    $message = htmlspecialchars($message, ENT_QUOTES, "UTF-8");
-    $theme = htmlspecialchars($theme, ENT_QUOTES, "UTF-8");
-
-    echo '<!DOCTYPE html>
-    <html lang="en" dir="ltr">
-    <head>
-        <meta charset="UTF-8">
-        <meta name="viewport" content="width=device-width, initial-scale=1.0">
-        <title>Approval Error</title>
-        <link rel="stylesheet" href="style.css?v=3">
-    </head>
-
-    <body class="' . $theme . '">
-
-        <div class="container">
-
-            <div class="upload-box">
-
-                <h2>⚠️ Approval Error</h2>
-
-                <p>' . $message . '</p>
-
-                <a class="back-btn" href="pending.php">
-                    Back to Pending Uploads
-                </a>
-
-            </div>
-
-        </div>
-
-    </body>
-    </html>';
-
-    exit;
-}
-
-/* =========================
-   JSON READER
-========================= */
-
-function approveReadJson($path)
-{
-    if (!file_exists($path)) {
-        return [];
-    }
-
-    $content = @file_get_contents($path);
-
-    if ($content === false) {
-        return null;
-    }
-
-    if (trim($content) === "") {
-        return [];
-    }
-
-    $decoded = json_decode($content, true);
-
-    if (!is_array($decoded)) {
-        return null;
-    }
-
-    return $decoded;
-}
-
-/* =========================
-   JSON WRITER
-========================= */
-
-function approveWriteJson($path, $data)
-{
-    $json = json_encode(
-        $data,
-        JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE
-    );
-
-    if ($json === false) {
-        return false;
-    }
-
-    return @file_put_contents(
-        $path,
-        $json,
-        LOCK_EX
-    ) !== false;
-}
-
-/* =========================
-   GET VIDEO ID
-========================= */
-
-$id = trim((string)($_GET["id"] ?? ""));
-
-if ($id === "") {
-    header("Location: pending.php");
-    exit;
-}
-
-/* =========================
-   READ PENDING
-========================= */
-
-$pending = approveReadJson($pendingPath);
-
-if (!is_array($pending)) {
-
-    approveVideoError(
-        "Could not read pending.json. The file may contain invalid JSON. No data was changed.",
-        $theme
-    );
-
-}
-
-/* =========================
-   FIND APPROVED VIDEO
-========================= */
-
-$approved = null;
-$newPending = [];
-
-foreach ($pending as $video) {
-
-    if (!is_array($video)) {
-        $newPending[] = $video;
-        continue;
-    }
-
-    $pendingId = (string)($video["id"] ?? "");
-
-    if ($pendingId === $id && $approved === null) {
-
-        $approved = $video;
-
+    if ($existingVideo) {
+        $update = $pdo->prepare("UPDATE videos SET caption=IF(caption='',?,caption), original_name=IF(original_name='',?,original_name), thumbnail=IF(thumbnail='',?,thumbnail), uploader_id=COALESCE(uploader_id,?), uploader_username=COALESCE(NULLIF(uploader_username,''),?), category_id=COALESCE(category_id,?), subcategory_id=COALESCE(subcategory_id,?), category_name=IF(category_name='',?,category_name), subcategory_name=IF(subcategory_name='',?,subcategory_name) WHERE id = ?");
+        $update->execute([(string)$video['caption'],(string)$video['original_name'],(string)$video['thumbnail'],$video['uploader_id'] !== null ? (int)$video['uploader_id'] : null,$video['uploader_username'],$categoryId,$subcategoryId,$categoryName,$subcategoryName,(string)$existingVideo['id']]);
     } else {
-
-        $newPending[] = $video;
-
+        $insertVideo = $pdo->prepare('INSERT INTO videos (id,file,original_name,caption,thumbnail,category_id,subcategory_id,category_name,subcategory_name,duration,likes_count,views_count,uploader_id,uploader_username,date_label,published_at) VALUES (?,?,?,?,?,?,?,?,?,?,0,0,?,?,?,NOW())');
+        $insertVideo->execute([(string)$video['id'],(string)$video['file'],(string)$video['original_name'],(string)$video['caption'],(string)$video['thumbnail'],$categoryId,$subcategoryId,$categoryName,$subcategoryName,(int)$video['duration'],$video['uploader_id'] !== null ? (int)$video['uploader_id'] : null,$video['uploader_username'],(string)$video['date_label']]);
     }
 
+    $delete = $pdo->prepare('DELETE FROM pending_videos WHERE id = ?');
+    $delete->execute([$id]);
+    $pdo->commit();
+} catch (Throwable $e) {
+    if ($pdo->inTransaction()) $pdo->rollBack();
+    error_log('[Soundtube approve video] ' . $e->getMessage());
+    approveVideoError('The video could not be approved and the pending record was preserved. Check the PHP error log for details.');
 }
 
-if ($approved === null) {
-
-    header("Location: pending.php");
-    exit;
-
-}
-
-/* =========================
-   READ EXISTING DATA
-========================= */
-
-$data = approveReadJson($dataPath);
-
-if (!is_array($data)) {
-
-    approveVideoError(
-        "Could not read data.json. The pending video was not removed.",
-        $theme
-    );
-
-}
-
-/* =========================
-   PREPARE VIDEO INFORMATION
-========================= */
-
-$videoId = (string)($approved["id"] ?? "");
-
-$videoFile = (string)($approved["file"] ?? "");
-
-$originalName = (string)($approved["name"] ?? "Untitled");
-
-$caption = trim((string)($approved["caption"] ?? ""));
-
-$thumbnail = (string)($approved["thumbnail"] ?? "");
-
-$category = trim((string)($approved["category"] ?? ""));
-
-$subcategory = trim((string)($approved["subcategory"] ?? ""));
-
-$duration = (int)($approved["duration"] ?? 0);
-
-$date = (string)($approved["date"] ?? date("d M Y"));
-
-if ($category === "") {
-    $category = "Uncategorized";
-}
-
-if ($subcategory === "") {
-    $subcategory = "General";
-}
-
-/* =========================
-   CHECK DUPLICATE ID
-========================= */
-
-$alreadyApproved = false;
-
-foreach ($data as $index => $existingVideo) {
-
-    if (
-        is_array($existingVideo) &&
-        (string)($existingVideo["id"] ?? "") === $videoId
-    ) {
-
-        $alreadyApproved = true;
-
-        /*
-           Recover caption if an earlier
-           incomplete approval did not save it.
-        */
-
-        if (
-            $caption !== "" &&
-            trim((string)($existingVideo["caption"] ?? "")) === ""
-        ) {
-
-            $data[$index]["caption"] = $caption;
-
-        }
-
-        break;
-
-    }
-
-}
-
-/* =========================
-   ADD VIDEO TO DATA
-========================= */
-
-if (!$alreadyApproved) {
-
-    $data[] = [
-
-        "id" => $videoId,
-
-        "file" => $videoFile,
-
-        "name" => $originalName,
-
-        "caption" => $caption,
-
-        "thumbnail" => $thumbnail,
-
-        "category" => $category,
-
-        "subcategory" => $subcategory,
-
-        "duration" => $duration,
-
-        "likes" => 0,
-
-        "views" => 0,
-
-        "saves" => 0,
-
-        "comments" => 0,
-
-        "date" => $date
-
-    ];
-
-}
-
-/* =========================
-   SAVE DATA JSON
-========================= */
-
-if (!approveWriteJson($dataPath, $data)) {
-
-    approveVideoError(
-        "Could not save data.json. The video is still in the pending list.",
-        $theme
-    );
-
-}
-
-/* =========================
-   UPDATE CATEGORIES
-========================= */
-
-$categories = approveReadJson($categoryPath);
-
-if (!is_array($categories)) {
-
-    approveVideoError(
-        "The video data was saved, but categories.json could not be read. The video remains in the pending list; retrying approval will not create a duplicate.",
-        $theme
-    );
-
-}
-
-if (
-    !isset($categories[$category]) ||
-    !is_array($categories[$category])
-) {
-
-    $categories[$category] = [
-        "cover" => "",
-        "children" => []
-    ];
-
-}
-
-if (
-    !isset($categories[$category]["children"]) ||
-    !is_array($categories[$category]["children"])
-) {
-
-    $categories[$category]["children"] = [];
-
-}
-
-if (
-    !isset($categories[$category]["children"][$subcategory]) ||
-    !is_array($categories[$category]["children"][$subcategory])
-) {
-
-    $categories[$category]["children"][$subcategory] = [
-        "cover" => "",
-        "children" => []
-    ];
-
-}
-
-/* =========================
-   SAVE CATEGORIES
-========================= */
-
-if (!approveWriteJson($categoryPath, $categories)) {
-
-    approveVideoError(
-        "The video data was saved, but categories.json could not be updated. The video remains in the pending list; retrying will not create a duplicate.",
-        $theme
-    );
-
-}
-
-/* =========================
-   REMOVE FROM PENDING
-========================= */
-
-if (!approveWriteJson($pendingPath, array_values($newPending))) {
-
-    approveVideoError(
-        "The video was approved and saved, but pending.json could not be updated. You can retry safely; duplicate videos will not be created.",
-        $theme
-    );
-
-}
-
-/* =========================
-   SUCCESS
-========================= */
-
-header("Location: pending.php");
+header('Location: pending.php');
 exit;
-
-?>

@@ -1,482 +1,156 @@
-﻿<?php
+﻿
+<?php
 
+require_once __DIR__ . '/auth.php';
 
-require "auth.php";
+header('Content-Type: text/plain; charset=utf-8');
 
-
-
-$dataFile = "data.json";
-
-$userFile = "users.json";
-
-
-
-
-
-
-if(!$isLoggedIn){
-
-
-echo "LOGIN_REQUIRED";
-
-
-exit;
-
-
+function likeError($message, $status = 400) {
+    http_response_code($status);
+    exit($message);
 }
 
-
-
-
-
-
-
-
-$file = $_GET["file"] ?? "";
-
-
-
-
-
-if($file==""){
-
-
-echo "ERROR";
-
-
-exit;
-
-
+if (!$isLoggedIn || empty($currentUser['id'])) {
+    likeError('LOGIN_REQUIRED', 401);
 }
 
+if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
+    likeError('INVALID_METHOD', 405);
+}
 
+$csrf = (string)($_POST['csrf_token'] ?? '');
 
+if (
+    empty($_SESSION['csrf_video_actions']) ||
+    !hash_equals($_SESSION['csrf_video_actions'], $csrf)
+) {
+    likeError('INVALID_TOKEN', 403);
+}
 
+$file = trim((string)($_POST['file'] ?? ''));
 
+if (
+    $file === '' ||
+    basename($file) !== $file ||
+    strpos($file, "\0") !== false
+) {
+    likeError('INVALID_FILE', 400);
+}
 
+try {
+    $pdo->beginTransaction();
 
+    // قفل ردیف ویدیو برای جلوگیری از تداخل هم‌زمان
+    $findVideo = $pdo->prepare(
+        'SELECT id, file, likes_count
+         FROM videos
+         WHERE file = ?
+         LIMIT 1
+         FOR UPDATE'
+    );
 
+    $findVideo->execute([$file]);
+    $video = $findVideo->fetch(PDO::FETCH_ASSOC);
 
-$userIndex=-1;
-
-
-
-
-
-
-foreach($users as $index=>$user){
-
-
-
-    if(
-
-        $user["id"]
-
-        ==
-
-        $currentUser["id"]
-
-    ){
-
-
-
-        $userIndex=$index;
-
-
-        break;
-
-
-
+    if (!$video) {
+        $pdo->rollBack();
+        likeError('VIDEO_NOT_FOUND', 404);
     }
 
-
-
-}
-
-
-
-
-
-
-
-if($userIndex==-1){
-
-
-echo "ERROR";
-
-
-exit;
-
-
-}
-
-
-
-
-
-
-
-
-
-
-
-
-// ساخت لیست لایک فیلم‌ها
-
-
-if(!isset($users[$userIndex]["liked_videos"])){
-
-
-    $users[$userIndex]["liked_videos"]=
-
-    $users[$userIndex]["liked"] ?? [];
-
-
-}
-
-
-
-
-
-
-
-
-
-$alreadyLiked=false;
-
-
-
-
-
-
-
-foreach(
-
-$users[$userIndex]["liked_videos"]
-
-as $key=>$likedFile
-
-){
-
-
-
-    if($likedFile==$file){
-
-
-
-        $alreadyLiked=true;
-
-
-
-        unset(
-
-            $users[$userIndex]["liked_videos"][$key]
-
+    $userId = (int)$currentUser['id'];
+    $videoId = (string)$video['id'];
+    $storedFile = (string)$video['file'];
+
+    $check = $pdo->prepare(
+        'SELECT 1
+         FROM user_video_likes
+         WHERE user_id = ?
+           AND (
+                video_id = ?
+                OR video_ref IN (?, ?, ?)
+           )
+         LIMIT 1'
+    );
+
+    $check->execute([
+        $userId,
+        $videoId,
+        $storedFile,
+        $videoId,
+        'videos/' . $storedFile
+    ]);
+
+    $alreadyLiked = (bool)$check->fetchColumn();
+
+    if ($alreadyLiked) {
+
+        $delete = $pdo->prepare(
+            'DELETE FROM user_video_likes
+             WHERE user_id = ?
+               AND (
+                    video_id = ?
+                    OR video_ref IN (?, ?, ?)
+               )'
         );
 
+        $delete->execute([
+            $userId,
+            $videoId,
+            $storedFile,
+            $videoId,
+            'videos/' . $storedFile
+        ]);
 
+        $update = $pdo->prepare(
+            'UPDATE videos
+             SET likes_count = GREATEST(likes_count - 1, 0)
+             WHERE id = ?'
+        );
 
-        break;
+        $update->execute([$videoId]);
 
+    } else {
 
+        $insert = $pdo->prepare(
+            'INSERT INTO user_video_likes
+             (user_id, video_ref, video_id, created_at)
+             VALUES (?, ?, ?, NOW())'
+        );
 
+        $insert->execute([
+            $userId,
+            $storedFile,
+            $videoId
+        ]);
+
+        $update = $pdo->prepare(
+            'UPDATE videos
+             SET likes_count = likes_count + 1
+             WHERE id = ?'
+        );
+
+        $update->execute([$videoId]);
     }
 
+    $count = $pdo->prepare(
+        'SELECT likes_count FROM videos WHERE id = ?'
+    );
 
+    $count->execute([$videoId]);
+    $likes = (int)$count->fetchColumn();
 
-}
+    $pdo->commit();
 
+    echo $likes;
+    exit;
 
+} catch (Throwable $e) {
 
-
-
-
-
-
-
-if(!$alreadyLiked){
-
-
-
-    $users[$userIndex]["liked_videos"][]=$file;
-
-
-
-}
-
-
-
-
-
-
-
-
-
-$users[$userIndex]["liked_videos"]=array_values(
-
-    $users[$userIndex]["liked_videos"]
-
-);
-
-
-
-
-
-
-
-
-
-
-
-
-// خواندن فیلم‌ها
-
-
-if(file_exists($dataFile)){
-
-
-
-$videos=json_decode(
-
-file_get_contents($dataFile),
-
-true
-
-);
-
-
-
-}
-
-else{
-
-
-$videos=[];
-
-
-}
-
-
-
-
-
-
-
-
-
-if(!is_array($videos)){
-
-
-$videos=[];
-
-
-}
-
-
-
-
-
-
-
-
-
-
-
-
-// تغییر تعداد لایک فیلم
-
-
-foreach($videos as &$video){
-
-
-
-    if(
-
-        isset($video["file"])
-
-        &&
-
-        $video["file"]==$file
-
-    ){
-
-
-
-        if(!isset($video["likes"])){
-
-            $video["likes"]=0;
-
-        }
-
-
-
-
-
-
-
-        if($alreadyLiked){
-
-
-
-            $video["likes"]--;
-
-
-
-        }
-
-        else{
-
-
-
-            $video["likes"]++;
-
-
-
-        }
-
-
-
-
-
-
-
-        if($video["likes"]<0){
-
-
-            $video["likes"]=0;
-
-
-        }
-
-
-
-
-
-
-
-        break;
-
-
-
+    if ($pdo->inTransaction()) {
+        $pdo->rollBack();
     }
 
+    error_log('[Soundtube Video Like] ' . $e->getMessage());
 
-
+    likeError('DATABASE_ERROR', 500);
 }
-
-
-
-unset($video);
-
-
-
-
-
-
-
-
-
-
-
-
-// ذخیره کاربران
-
-
-file_put_contents(
-
-$userFile,
-
-json_encode(
-
-$users,
-
-JSON_PRETTY_PRINT |
-
-JSON_UNESCAPED_UNICODE
-
-)
-
-);
-
-
-
-
-
-
-
-
-
-
-
-// ذخیره فیلم‌ها
-
-
-file_put_contents(
-
-$dataFile,
-
-json_encode(
-
-$videos,
-
-JSON_PRETTY_PRINT |
-
-JSON_UNESCAPED_UNICODE
-
-)
-
-);
-
-
-
-
-
-
-
-
-
-
-
-
-// برگرداندن تعداد
-
-
-foreach($videos as $video){
-
-
-
-    if(
-
-        $video["file"]
-
-        ==
-
-        $file
-
-    ){
-
-
-
-        echo $video["likes"];
-
-
-        exit;
-
-
-
-    }
-
-
-
-}
-
-
-
-
-
-
-echo "0";
-
-
-
-?>
