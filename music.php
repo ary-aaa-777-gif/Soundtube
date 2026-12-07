@@ -1,7 +1,7 @@
 ﻿
 <?php
 
-require "auth.php";
+require_once __DIR__ . '/auth.php';
 
 /* =========================
    SETTINGS
@@ -15,15 +15,72 @@ if (!in_array($theme, $allowedThemes, true)) {
     $theme = "dark";
 }
 
-$musicFile = "music.json";
 $musics = [];
+$musicDbError = false;
 
-if (file_exists($musicFile)) {
-    $musics = json_decode(file_get_contents($musicFile), true);
+/* CSRF token for music actions */
+
+if (empty($_SESSION["csrf_music"])) {
+    $_SESSION["csrf_music"] = bin2hex(random_bytes(32));
 }
+
+$musicCsrfToken = $_SESSION["csrf_music"];
+
+/* Load tracks from MySQL */
+
+try {
+
+    $musicQuery = $pdo->query("
+        SELECT
+            id,
+            file,
+            title,
+            artist,
+            cover_path AS cover,
+            uploader_username AS uploader,
+            likes_count AS likes
+        FROM music_tracks
+        ORDER BY created_at ASC, id ASC
+    ");
+
+    $musics = $musicQuery->fetchAll();
 
 if (!is_array($musics)) {
     $musics = [];
+}
+
+/*
+ * REMOVE TRACKS WHOSE AUDIO FILE DOES NOT EXIST
+ * Supports both old and new database paths.
+ */
+
+$musics = array_values(array_filter($musics, function ($song) {
+
+    $file = trim((string)($song["file"] ?? ""));
+
+    if ($file === "") {
+        return false;
+    }
+
+    $file = str_replace("\\", "/", $file);
+    $filename = basename($file);
+
+    if ($filename === "" || $filename === "." || $filename === "..") {
+        return false;
+    }
+
+    $realMusicPath = __DIR__ . "/music/" . $filename;
+
+    return is_file($realMusicPath) && is_readable($realMusicPath);
+
+}));
+
+} catch (PDOException $e) {
+
+    error_log("Soundtube music page error: " . $e->getMessage());
+    $musicDbError = true;
+    $musics = [];
+
 }
 
 /* =========================
@@ -33,17 +90,70 @@ if (!is_array($musics)) {
 $userLikedMusic = [];
 $userSavedMusic = [];
 
-if (!empty($currentUser)) {
-    $userLikedMusic = $currentUser["liked_music"] ?? [];
-    $userSavedMusic = $currentUser["saved_music"] ?? [];
-}
+if (!empty($currentUser) && !empty($currentUser["id"])) {
 
-if (!is_array($userLikedMusic)) {
-    $userLikedMusic = [];
-}
+    try {
 
-if (!is_array($userSavedMusic)) {
-    $userSavedMusic = [];
+        $likedQuery = $pdo->prepare("
+            SELECT
+                l.music_ref,
+                m.file
+            FROM user_music_likes l
+            LEFT JOIN music_tracks m ON m.id = l.music_id
+            WHERE l.user_id = :user_id
+        ");
+
+        $likedQuery->execute([
+            "user_id" => $currentUser["id"]
+        ]);
+
+        foreach ($likedQuery->fetchAll() as $item) {
+
+            if (!empty($item["music_ref"])) {
+                $userLikedMusic[] = (string)$item["music_ref"];
+            }
+
+            if (!empty($item["file"])) {
+                $userLikedMusic[] = (string)$item["file"];
+            }
+
+        }
+
+        $savedQuery = $pdo->prepare("
+            SELECT
+                s.music_ref,
+                m.file
+            FROM user_music_saves s
+            LEFT JOIN music_tracks m ON m.id = s.music_id
+            WHERE s.user_id = :user_id
+        ");
+
+        $savedQuery->execute([
+            "user_id" => $currentUser["id"]
+        ]);
+
+        foreach ($savedQuery->fetchAll() as $item) {
+
+            if (!empty($item["music_ref"])) {
+                $userSavedMusic[] = (string)$item["music_ref"];
+            }
+
+            if (!empty($item["file"])) {
+                $userSavedMusic[] = (string)$item["file"];
+            }
+
+        }
+
+        $userLikedMusic = array_values(array_unique($userLikedMusic));
+        $userSavedMusic = array_values(array_unique($userSavedMusic));
+
+    } catch (PDOException $e) {
+
+        error_log("Soundtube music user data error: " . $e->getMessage());
+        $musicDbError = true;
+
+    }
+
 }
 
 /* =========================
@@ -197,9 +307,6 @@ if ($isTrackView) {
    PLAYER QUEUE
 ========================= */
 
-// Playlist page: selected playlist becomes the player queue.
-// Playlist home: All Music is the default player queue.
-
 $playerQueue = $isTrackView
     ? array_values($visibleMusics)
     : array_values($musics);
@@ -291,7 +398,6 @@ if ($playerQueueJson === false) {
 
 <title><?php echo htmlspecialchars($pageTitle); ?></title>
 
-
 <link rel="stylesheet" href="./music.css?v=<?php echo file_exists(__DIR__ . '/music.css') ? filemtime(__DIR__ . '/music.css') : time(); ?>">
 
 </head>
@@ -301,6 +407,12 @@ if ($playerQueueJson === false) {
 <div class="container">
 
 <main class="music-container">
+
+    <?php if ($musicDbError) { ?>
+        <div style="margin:15px 0;padding:14px 16px;border-radius:12px;background:rgba(239,68,68,.12);border:1px solid rgba(239,68,68,.3);color:#f87171;line-height:1.8;font-size:13px;">
+            Could not load music data from the database. Please check the MySQL connection.
+        </div>
+    <?php } ?>
 
     <!-- HEADER -->
 
@@ -410,10 +522,6 @@ if ($playerQueueJson === false) {
 
     <?php if (!$isTrackView) { ?>
 
-        <!-- =========================
-             PLAYLIST HOME
-        ========================== -->
-
         <section class="music-section-heading">
 
             <div>
@@ -428,8 +536,6 @@ if ($playerQueueJson === false) {
         </section>
 
         <div class="playlist-grid">
-
-            <!-- ALL MUSIC -->
 
             <a
                 class="playlist-card all-playlist"
@@ -476,17 +582,11 @@ if ($playerQueueJson === false) {
 
             </a>
 
-            <!-- AUTOMATIC USER PLAYLISTS -->
-
             <?php foreach ($playlistUsers as $userPlaylist) { ?>
 
                 <a
                     class="playlist-card"
-                    href="<?php
-                        echo htmlspecialchars($pageUrl);
-                    ?>?playlist=<?php
-                        echo rawurlencode($userPlaylist["username"]);
-                    ?>"
+                    href="<?php echo htmlspecialchars($pageUrl); ?>?playlist=<?php echo rawurlencode($userPlaylist["username"]); ?>"
                 >
 
                     <div class="playlist-art">
@@ -517,9 +617,7 @@ if ($playerQueueJson === false) {
                     <div class="playlist-info">
 
                         <h3>
-                            <?php
-                            echo htmlspecialchars($userPlaylist["username"]);
-                            ?>
+                            <?php echo htmlspecialchars($userPlaylist["username"]); ?>
                         </h3>
 
                         <p>Uploaded by this user</p>
@@ -552,10 +650,6 @@ if ($playerQueueJson === false) {
         <?php } ?>
 
     <?php } else { ?>
-
-        <!-- =========================
-             SELECTED PLAYLIST / SONGS
-        ========================== -->
 
         <a
             class="back-to-playlists"
@@ -657,26 +751,13 @@ if ($playerQueueJson === false) {
                     <?php foreach ($visibleMusics as $index => $song) {
 
                         $file = (string)$song["file"];
-
                         $title = $song["title"] ?? "Untitled";
-
                         $artist = $song["artist"] ?? "Unknown Artist";
-
                         $likes = $song["likes"] ?? 0;
-
                         $cover = getMusicCover($song);
 
-                        $isLiked = in_array(
-                            $file,
-                            $userLikedMusic,
-                            true
-                        );
-
-                        $isSaved = in_array(
-                            $file,
-                            $userSavedMusic,
-                            true
-                        );
+                        $isLiked = in_array($file, $userLikedMusic, true);
+                        $isSaved = in_array($file, $userSavedMusic, true);
 
                         $fileArgument = htmlspecialchars(
                             json_encode($file),
@@ -727,8 +808,6 @@ if ($playerQueueJson === false) {
 
                             <div class="song-buttons">
 
-                                <!-- PLAY -->
-
                                 <button
                                     type="button"
                                     class="play-song"
@@ -738,8 +817,6 @@ if ($playerQueueJson === false) {
                                 >
                                     ▶
                                 </button>
-
-                                <!-- LIKE -->
 
                                 <button
                                     type="button"
@@ -751,8 +828,6 @@ if ($playerQueueJson === false) {
                                 >
                                     <?php echo $isLiked ? "♥" : "♡"; ?>
                                 </button>
-
-                                <!-- SAVE -->
 
                                 <button
                                     type="button"
@@ -792,8 +867,6 @@ if ($playerQueueJson === false) {
                                     <?php } ?>
 
                                 </button>
-
-                                <!-- DOWNLOAD -->
 
                                 <a
                                     class="download-btn"
@@ -837,11 +910,11 @@ if ($playerQueueJson === false) {
 
 <script>
 
+window.musicCsrfToken = <?php echo json_encode($musicCsrfToken); ?>;
+
 window.musicPageList = <?php echo $playerQueueJson; ?>;
 
-window.musicPlaylistContext = <?php
-    echo json_encode($playerContext);
-?>;
+window.musicPlaylistContext = <?php echo json_encode($playerContext); ?>;
 
 </script>
 
@@ -855,39 +928,40 @@ window.musicPlaylistContext = <?php
 
 function likeMusic(file, button) {
 
-    fetch("like_music.php?file=" + encodeURIComponent(file))
+    const body = new URLSearchParams({
+        file: file,
+        csrf_token: window.musicCsrfToken
+    });
 
-        .then(response => {
+    fetch("like_music.php", {
+        method: "POST",
+        headers: {
+            "Content-Type": "application/x-www-form-urlencoded"
+        },
+        body: body.toString()
+    })
+    .then(response => response.json())
+    .then(data => {
 
-            if (!response.ok) {
-                throw new Error("Like request failed");
-            }
+        if (!data.ok) {
+            throw new Error(data.message || "Like request failed");
+        }
 
-            return response.text();
+        const row = button.closest(".song-row");
+        const count = row ? row.querySelector(".song-likes") : null;
 
-        })
+        if (count) {
+            count.textContent = "♥ " + data.likes;
+        }
 
-        .then(data => {
+        button.dataset.liked = data.liked ? "true" : "false";
+        button.textContent = data.liked ? "♥" : "♡";
 
-            const row = button.closest(".song-row");
-
-            const count = row.querySelector(".song-likes");
-
-            if (count) {
-                count.textContent = "♥ " + data.trim();
-            }
-
-            const isLiked = button.dataset.liked === "true";
-
-            button.dataset.liked = isLiked ? "false" : "true";
-
-            button.textContent = isLiked ? "♡" : "♥";
-
-        })
-
-        .catch(error => {
-            console.error(error);
-        });
+    })
+    .catch(error => {
+        console.error(error);
+        alert("Could not update like. Please try again.");
+    });
 
 }
 
@@ -927,33 +1001,36 @@ function bookmarkFilled() {
 
 function saveMusic(file, button) {
 
-    fetch("save_music.php?file=" + encodeURIComponent(file))
+    const body = new URLSearchParams({
+        file: file,
+        csrf_token: window.musicCsrfToken
+    });
 
-        .then(response => {
+    fetch("save_music.php", {
+        method: "POST",
+        headers: {
+            "Content-Type": "application/x-www-form-urlencoded"
+        },
+        body: body.toString()
+    })
+    .then(response => response.json())
+    .then(data => {
 
-            if (!response.ok) {
-                throw new Error("Save request failed");
-            }
+        if (!data.ok) {
+            throw new Error(data.message || "Save request failed");
+        }
 
-            return response.text();
+        button.dataset.saved = data.saved ? "true" : "false";
 
-        })
+        button.innerHTML = data.saved
+            ? bookmarkFilled()
+            : bookmarkOutline();
 
-        .then(() => {
-
-            const isSaved = button.dataset.saved === "true";
-
-            button.dataset.saved = isSaved ? "false" : "true";
-
-            button.innerHTML = isSaved
-                ? bookmarkOutline()
-                : bookmarkFilled();
-
-        })
-
-        .catch(error => {
-            console.error(error);
-        });
+    })
+    .catch(error => {
+        console.error(error);
+        alert("Could not update saved songs. Please try again.");
+    });
 
 }
 

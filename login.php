@@ -1,588 +1,453 @@
-﻿<?php
-session_start();
+﻿
+<?php
+require_once __DIR__ . '/auth.php';
 
-$userFile = "users.json";
-$message = "";
+if ($isLoggedIn) {
+    header('Location: index.php');
+    exit;
+}
 
-if ($_SERVER["REQUEST_METHOD"] == "POST") {
+if (empty($_SESSION['csrf_login'])) {
+    $_SESSION['csrf_login'] = bin2hex(random_bytes(32));
+}
 
-    $username = trim($_POST["username"] ?? "");
-    $password = trim($_POST["password"] ?? "");
-    $remember = isset($_POST["remember"]);
+$message = '';
 
-    if ($username == "" || $password == "") {
+if (isset($_GET['registered'])) {
+    $message = 'Your account has been created successfully. You can now sign in.';
+}
 
-        $message = "❌ Please fill all fields";
+if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+    $csrf = $_POST['csrf_token'] ?? '';
 
+    if (!is_string($csrf) || !hash_equals($_SESSION['csrf_login'], $csrf)) {
+        $message = 'Invalid request. Please refresh the page and try again.';
     } else {
+        $username = trim((string)($_POST['username'] ?? ''));
+        $password = (string)($_POST['password'] ?? '');
+        $remember = isset($_POST['remember']);
 
-        if (file_exists($userFile)) {
-
-            $users = json_decode(
-                file_get_contents($userFile),
-                true
-            );
-
+        if ($username === '' || $password === '') {
+            $message = 'Please enter both username and password.';
         } else {
+            try {
+                $stmt = $pdo->prepare(
+                    'SELECT id, username, password_hash, role
+                     FROM users
+                     WHERE LOWER(username) = LOWER(:username)
+                     LIMIT 1'
+                );
 
-            $users = [];
+                $stmt->execute(['username' => $username]);
+                $user = $stmt->fetch();
 
-        }
+                if (!$user || !password_verify($password, $user['password_hash'])) {
+                    $message = 'Incorrect username or password.';
+                } else {
 
-        if (!is_array($users)) {
-            $users = [];
-        }
+                    if (password_needs_rehash($user['password_hash'], PASSWORD_DEFAULT)) {
+                        $newHash = password_hash($password, PASSWORD_DEFAULT);
 
-        $found = false;
+                        $rehash = $pdo->prepare(
+                            'UPDATE users SET password_hash = :hash WHERE id = :id'
+                        );
 
-        foreach ($users as $index => $user) {
-
-            if (
-                strtolower($user["username"])
-                ===
-                strtolower($username)
-            ) {
-
-                $found = true;
-
-                if (
-                    password_verify(
-                        $password,
-                        $user["password"]
-                    )
-                ) {
+                        $rehash->execute([
+                            'hash' => $newHash,
+                            'id' => $user['id']
+                        ]);
+                    }
 
                     session_regenerate_id(true);
 
-                    $_SESSION["user_id"] = $user["id"];
-                    $_SESSION["username"] = $user["username"];
-                    $_SESSION["role"] = $user["role"];
+                    $_SESSION['user_id'] = (int)$user['id'];
+                    $_SESSION['username'] = $user['username'];
+                    $_SESSION['role'] = $user['role'];
 
-                    // ساخت توکن جدید
-                    $token = bin2hex(
-                        random_bytes(32)
-                    );
-
-                    $users[$index]["token"] = $token;
+                    $secure = !empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off';
 
                     if ($remember) {
+                        $token = bin2hex(random_bytes(32));
+                        $tokenHash = hash('sha256', $token);
 
-                        setcookie(
-                            "remember_token",
-                            $token,
-                            time() + 60 * 60 * 24 * 30,
-                            "/"
+                        $update = $pdo->prepare(
+                            'UPDATE users
+                             SET remember_token_hash = :token
+                             WHERE id = :id'
                         );
 
+                        $update->execute([
+                            'token' => $tokenHash,
+                            'id' => $user['id']
+                        ]);
+
+                        setcookie('remember_token', $token, [
+                            'expires' => time() + (30 * 24 * 60 * 60),
+                            'path' => '/',
+                            'secure' => $secure,
+                            'httponly' => true,
+                            'samesite' => 'Lax'
+                        ]);
                     } else {
-
-                        setcookie(
-                            "remember_token",
-                            "",
-                            time() - 3600,
-                            "/"
-                        );
-
+                        setcookie('remember_token', '', [
+                            'expires' => time() - 3600,
+                            'path' => '/',
+                            'secure' => $secure,
+                            'httponly' => true,
+                            'samesite' => 'Lax'
+                        ]);
                     }
 
-                    file_put_contents(
-                        $userFile,
-                        json_encode(
-                            $users,
-                            JSON_PRETTY_PRINT |
-                            JSON_UNESCAPED_UNICODE
-                        )
-                    );
+                    unset($_SESSION['csrf_login']);
 
-                    header("Location: index.php");
+                    header('Location: index.php');
                     exit;
-
-                } else {
-
-                    $message = "❌ Incorrect password";
-
                 }
 
-                break;
-
+            } catch (PDOException $e) {
+                error_log('Soundtube login error: ' . $e->getMessage());
+                $message = 'Login is currently unavailable. Please try again later.';
             }
-
         }
-
-        if (!$found) {
-            $message = "❌ Username not found";
-        }
-
     }
-
 }
 ?>
-
 <!DOCTYPE html>
-<html lang="fa" dir="rtl">
+<html lang="en" dir="ltr">
+
 <head>
-<meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Login | Soundtube</title>
 
-<title>Login</title>
+    <style>
+        * {
+            box-sizing: border-box;
+        }
 
-<link rel="stylesheet" href="style.css">
+        body {
+            margin: 0;
+            min-height: 100vh;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            padding: 22px;
+            background:
+                radial-gradient(circle at 15% 15%, #263d68 0, transparent 36%),
+                radial-gradient(circle at 85% 85%, #542d58 0, transparent 34%),
+                #090d18;
+            color: #f5f7ff;
+            font-family: Arial, sans-serif;
+        }
 
-<style>
-/* ===== Modern glass login ===== */
+        .login-card {
+            width: 100%;
+            max-width: 420px;
+            padding: 34px 28px;
+            border: 1px solid rgba(255,255,255,.13);
+            border-radius: 24px;
+            background: rgba(255,255,255,.075);
+            box-shadow: 0 24px 70px rgba(0,0,0,.38);
+            backdrop-filter: blur(18px);
+            -webkit-backdrop-filter: blur(18px);
+        }
 
-* {
-    box-sizing: border-box;
-}
+        .brand {
+            text-align: center;
+            margin-bottom: 28px;
+        }
 
-html {
-    min-height: 100%;
-    -webkit-tap-highlight-color: transparent !important;
-}
+        .brand-mark {
+            width: 54px;
+            height: 54px;
+            margin: 0 auto 13px;
+            border-radius: 17px;
+            display: grid;
+            place-items: center;
+            background: linear-gradient(135deg,#6b8cff,#a15bdf);
+            font-size: 25px;
+            font-weight: 800;
+            box-shadow: 0 9px 28px #667fff44;
+        }
 
-body.login-page {
-    position: relative;
-    isolation: isolate;
-    display: flex !important;
-    align-items: center !important;
-    justify-content: center !important;
-    width: 100%;
-    min-height: 100vh;
-    min-height: 100svh;
-    margin: 0 !important;
-    padding: 26px 18px !important;
-    overflow-x: hidden;
-    background:
-        radial-gradient(
-            ellipse at 15% 15%,
-            rgba(133, 62, 190, .25),
-            transparent 42%
-        ),
-        radial-gradient(
-            ellipse at 90% 85%,
-            rgba(77, 43, 156, .22),
-            transparent 38%
-        ),
-        linear-gradient(
-            145deg,
-            #100817 0%,
-            #190b25 48%,
-            #0d101b 100%
-        ) !important;
-    color: #f8f4ff;
-    font-family: Arial, Helvetica, sans-serif;
-}
+        h1 {
+            font-size: 25px;
+            margin: 0 0 8px;
+        }
 
-/* Soft background lights */
-body.login-page::before,
-body.login-page::after {
-    position: fixed;
-    z-index: -1;
-    width: 230px;
-    height: 230px;
-    content: "";
-    border-radius: 50%;
-    filter: blur(75px);
-    opacity: .35;
-    pointer-events: none;
-}
+        .subtitle {
+            color: #aeb8ce;
+            font-size: 14px;
+            margin: 0;
+        }
 
-body.login-page::before {
-    top: 5%;
-    left: -100px;
-    background: #9333ea;
-}
+        .field {
+            margin: 18px 0;
+        }
 
-body.login-page::after {
-    right: -100px;
-    bottom: 4%;
-    background: #4f46e5;
-}
+        .field label {
+            display: block;
+            font-size: 13px;
+            color: #cbd3e4;
+            margin-bottom: 8px;
+        }
 
-/* Login wrapper */
-.login-shell {
-    position: relative;
-    width: 100%;
-    max-width: 440px;
-    margin: auto;
-}
+        .field input {
+            width: 100%;
+            height: 49px;
+            border: 1px solid rgba(255,255,255,.13);
+            border-radius: 12px;
+            padding: 0 14px;
+            background: rgba(5,9,20,.48);
+            color: #fff;
+            font-size: 15px;
+            outline: none;
+        }
 
-/* Glass card */
-.login-card {
-    width: 100%;
-    padding: 34px 28px 30px;
-    border: 1px solid rgba(214, 177, 255, .25);
-    border-radius: 28px;
-    background: linear-gradient(
-        145deg,
-        rgba(255, 255, 255, .105),
-        rgba(255, 255, 255, .035)
-    );
-    box-shadow:
-        0 24px 70px rgba(0, 0, 0, .32),
-        inset 0 1px 0 rgba(255, 255, 255, .10);
-    -webkit-backdrop-filter: blur(22px);
-    backdrop-filter: blur(22px);
-}
+        .field input:focus {
+            border-color: #829aff;
+            box-shadow: 0 0 0 3px #829aff22;
+        }
 
-/* Icon */
-.login-logo {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    width: 74px;
-    height: 74px;
-    margin: 0 auto 18px;
-    border: 1px solid rgba(216, 180, 254, .35);
-    border-radius: 23px;
-    background: linear-gradient(
-        145deg,
-        rgba(168, 85, 247, .32),
-        rgba(91, 33, 182, .12)
-    );
-    color: #e9d5ff;
-    box-shadow: 0 8px 28px rgba(147, 51, 234, .17);
-}
+        .password-wrap {
+            position: relative;
+        }
 
-.login-logo svg {
-    display: block;
-    width: 38px;
-    height: 38px;
-}
+        .password-wrap input {
+            padding-right: 68px;
+        }
 
-.login-card h1 {
-    margin: 0 0 8px !important;
-    color: #fff !important;
-    font-size: 30px !important;
-    font-weight: 750;
-    line-height: 1.35;
-    text-align: center;
-}
+        .password-toggle {
+            position: absolute;
+            right: 9px;
+            top: 50%;
+            transform: translateY(-50%);
+            width: auto;
+            height: 34px;
+            padding: 0 9px;
+            border: 1px solid rgba(255,255,255,.10);
+            border-radius: 8px;
+            background: rgba(255,255,255,.07);
+            color: #aebeff;
+            font-size: 12px;
+            font-weight: 700;
+            cursor: pointer;
+            transition: background .2s, border-color .2s;
+        }
 
-.login-subtitle {
-    margin: 0 0 28px;
-    color: rgba(238, 226, 250, .68);
-    font-size: 14px;
-    line-height: 1.8;
-    text-align: center;
-}
+        .password-toggle:hover {
+            background: rgba(130,154,255,.15);
+            border-color: rgba(130,154,255,.35);
+        }
 
-/* Error messages */
-.login-message {
-    margin: 0 0 16px !important;
-    padding: 10px 12px;
-    border: 1px solid rgba(248, 113, 113, .28);
-    border-radius: 12px;
-    background: rgba(127, 29, 29, .18);
-    color: #fecaca !important;
-    font-size: 14px;
-    line-height: 1.7;
-    text-align: center;
-    overflow-wrap: anywhere;
-}
+        .remember {
+            display: flex;
+            align-items: center;
+            gap: 11px;
+            color: #c3cbe0;
+            font-size: 13px;
+            margin: 17px 0 21px;
+            cursor: pointer;
+            user-select: none;
+        }
 
-/* Form fields */
-.login-form {
-    display: flex;
-    flex-direction: column;
-    gap: 15px;
-    width: 100%;
-    margin: 0;
-}
+        .remember input {
+            position: absolute;
+            opacity: 0;
+            width: 1px;
+            height: 1px;
+        }
 
-.login-field {
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
-    width: 100%;
-}
+        .custom-check {
+            width: 19px;
+            height: 19px;
+            flex: 0 0 19px;
+            display: grid;
+            place-items: center;
+            border: 1px solid rgba(255,255,255,.25);
+            border-radius: 6px;
+            background: rgba(5,9,20,.45);
+            transition: all .2s ease;
+        }
 
-.login-field label {
-    color: #e9ddf5;
-    font-size: 14px;
-    font-weight: 600;
-    text-align: right;
-}
+        .custom-check::after {
+            content: "";
+            width: 5px;
+            height: 9px;
+            border: solid white;
+            border-width: 0 2px 2px 0;
+            transform: rotate(45deg) scale(0);
+            margin-top: -2px;
+            transition: transform .18s ease;
+        }
 
-body.login-page .login-form input[type="text"],
-body.login-page .login-form input[type="password"] {
-    display: block;
-    width: 100% !important;
-    min-width: 0;
-    height: 53px;
-    margin: 0 !important;
-    padding: 0 15px !important;
-    border: 1px solid rgba(220, 190, 255, .19) !important;
-    border-radius: 15px !important;
-    outline: none !important;
-    background: rgba(11, 8, 20, .38) !important;
-    color: #fff !important;
-    font-family: inherit;
-    font-size: 15px !important;
-    box-shadow: inset 0 1px 2px rgba(0, 0, 0, .08);
-    transition:
-        border-color .2s ease,
-        background .2s ease,
-        box-shadow .2s ease;
-}
+        .remember input:checked + .custom-check {
+            background: linear-gradient(135deg,#6488ff,#9a5be2);
+            border-color: transparent;
+            box-shadow: 0 3px 12px #829aff44;
+        }
 
-body.login-page .login-form input[type="text"]::placeholder,
-body.login-page .login-form input[type="password"]::placeholder {
-    color: rgba(232, 220, 245, .45) !important;
-    opacity: 1;
-}
+        .remember input:checked + .custom-check::after {
+            transform: rotate(45deg) scale(1);
+        }
 
-body.login-page .login-form input[type="text"]:focus,
-body.login-page .login-form input[type="password"]:focus {
-    border-color: rgba(192, 132, 252, .85) !important;
-    background: rgba(23, 12, 36, .72) !important;
-    box-shadow: 0 0 0 3px rgba(168, 85, 247, .12) !important;
-}
+        .remember input:focus-visible + .custom-check {
+            outline: 2px solid #a9bbff;
+            outline-offset: 3px;
+        }
 
-/* Remember me */
-.remember-row {
-    display: flex;
-    align-items: center;
-    justify-content: flex-start;
-    gap: 10px;
-    width: 100%;
-    margin: 1px 0 3px;
-    padding: 4px 1px;
-    color: #e7dcef;
-    font-size: 14px;
-    line-height: 1.6;
-    cursor: pointer;
-}
+        .remember-text {
+            line-height: 1.4;
+        }
 
-body.login-page .remember-row input[type="checkbox"] {
-    flex: 0 0 17px;
-    width: 17px !important;
-    height: 17px !important;
-    margin: 0 !important;
-    accent-color: #a855f7;
-    cursor: pointer;
-}
+        .login-submit {
+            width: 100%;
+            height: 49px;
+            border: 0;
+            border-radius: 12px;
+            background: linear-gradient(100deg,#6488ff,#9a5be2);
+            color: white;
+            font-size: 15px;
+            font-weight: 700;
+            cursor: pointer;
+            transition: transform .2s, filter .2s;
+        }
 
-/* Main button */
-body.login-page .login-form button[type="submit"] {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    width: 100% !important;
-    min-height: 53px;
-    margin: 4px 0 0 !important;
-    padding: 13px 18px !important;
-    border: 1px solid rgba(233, 213, 255, .25) !important;
-    border-radius: 15px !important;
-    background: linear-gradient(
-        110deg,
-        #9333ea,
-        #7c3aed 55%,
-        #6d28d9
-    ) !important;
-    color: #fff !important;
-    font-family: inherit;
-    font-size: 16px !important;
-    font-weight: 700;
-    cursor: pointer;
-    box-shadow: 0 10px 24px rgba(124, 58, 237, .23);
-    transition: transform .18s ease, filter .18s ease;
-}
+        .login-submit:hover {
+            filter: brightness(1.08);
+        }
 
-body.login-page .login-form button[type="submit"]:hover {
-    filter: brightness(1.08);
-}
+        .login-submit:active {
+            transform: scale(.99);
+        }
 
-body.login-page .login-form button[type="submit"]:active {
-    transform: scale(.99);
-}
+        .message {
+            padding: 11px 13px;
+            border-radius: 11px;
+            background: #ff55551b;
+            border: 1px solid #ff777744;
+            color: #ffb5b5;
+            font-size: 13px;
+            line-height: 1.7;
+            margin-bottom: 15px;
+        }
 
-/* Register link */
-.login-register {
-    margin: 24px 0 0;
-    text-align: center;
-    color: rgba(238, 226, 250, .65);
-    font-size: 14px;
-    line-height: 1.8;
-}
+        .bottom {
+            text-align: center;
+            color: #aeb8ce;
+            font-size: 13px;
+            margin: 22px 0 0;
+        }
 
-.login-register a {
-    display: inline-block;
-    margin-top: 5px;
-    color: #d8b4fe !important;
-    font-weight: 700;
-    text-decoration: none !important;
-    text-underline-offset: 4px;
-}
+        .bottom a {
+            color: #a9bbff;
+            text-decoration: none;
+            font-weight: 700;
+        }
 
-.login-register a:hover {
-    color: #fff !important;
-    text-decoration: underline !important;
-}
+        .bottom a:hover {
+            text-decoration: underline;
+        }
 
-/* Mobile interaction fix */
-body.login-page a,
-body.login-page button,
-body.login-page input,
-body.login-page label {
-    -webkit-tap-highlight-color: transparent !important;
-}
+        @media(max-width:420px) {
+            .login-card {
+                padding: 29px 21px;
+                border-radius: 20px;
+            }
 
-body.login-page a,
-body.login-page button {
-    touch-action: manipulation;
-}
-
-body.login-page a:focus,
-body.login-page button:focus,
-body.login-page button:focus-visible {
-    -webkit-tap-highlight-color: transparent !important;
-}
-
-/* Small screens */
-@media (max-width: 420px) {
-    body.login-page {
-        padding: 20px 14px !important;
-    }
-
-    .login-card {
-        padding: 28px 20px 25px;
-        border-radius: 24px;
-    }
-
-    .login-logo {
-        width: 66px;
-        height: 66px;
-        border-radius: 20px;
-    }
-
-    .login-card h1 {
-        font-size: 27px !important;
-    }
-
-    .login-subtitle {
-        margin-bottom: 24px;
-    }
-}
-
-@media (prefers-reduced-motion: reduce) {
-    body.login-page *,
-    body.login-page *::before,
-    body.login-page *::after {
-        transition: none !important;
-    }
-}
-</style>
+            h1 {
+                font-size: 23px;
+            }
+        }
+    </style>
 </head>
 
-<body class="login-page">
+<body>
 
-<div class="login-shell">
-    <main class="login-card">
+<main class="login-card">
 
-        <div class="login-logo" aria-hidden="true">
-            <svg viewBox="0 0 24 24" fill="none">
-                <circle
-                    cx="12"
-                    cy="8"
-                    r="4"
-                    stroke="currentColor"
-                    stroke-width="1.7"
-                />
-                <path
-                    d="M4.5 20c.5-4 3.2-6 7.5-6s7 2 7.5 6"
-                    stroke="currentColor"
-                    stroke-width="1.7"
-                    stroke-linecap="round"
-                />
-            </svg>
+    <header class="brand">
+        <div class="brand-mark">S</div>
+        <h1>Welcome back</h1>
+        <p class="subtitle">Sign in to continue to Soundtube</p>
+    </header>
+
+    <?php if ($message !== ''): ?>
+        <div class="message" role="alert">
+            <?= htmlspecialchars($message, ENT_QUOTES, 'UTF-8') ?>
+        </div>
+    <?php endif; ?>
+
+    <form method="POST" action="login.php" autocomplete="on">
+
+        <input
+            type="hidden"
+            name="csrf_token"
+            value="<?= htmlspecialchars($_SESSION['csrf_login'], ENT_QUOTES, 'UTF-8') ?>"
+        >
+
+        <div class="field">
+            <label for="username">Username</label>
+            <input
+                id="username"
+                name="username"
+                type="text"
+                maxlength="80"
+                autocomplete="username"
+                required
+            >
         </div>
 
-        <h1>Welcome Back</h1>
+        <div class="field">
+            <label for="password">Password</label>
 
-        <p class="login-subtitle">
-            Login to your account
-        </p>
-
-        <p class="login-message"><?php echo $message; ?></p>
-
-        <form class="login-form" method="post">
-
-            <div class="login-field">
-                <label for="username">Username</label>
-
-                <input
-                    id="username"
-                    type="text"
-                    name="username"
-                    placeholder="Enter your username"
-                    autocomplete="username"
-                    required
-                >
-            </div>
-
-            <div class="login-field">
-                <label for="password">Password</label>
-
+            <div class="password-wrap">
                 <input
                     id="password"
-                    type="password"
                     name="password"
-                    placeholder="Enter your password"
+                    type="password"
                     autocomplete="current-password"
                     required
                 >
+
+                <button
+                    class="password-toggle"
+                    type="button"
+                    data-password-toggle="password"
+                    aria-label="Show password"
+                    aria-pressed="false"
+                >Show</button>
             </div>
-
-            <label class="remember-row">
-                <input
-                    type="checkbox"
-                    name="remember"
-                    checked
-                >
-                <span>Keep me logged in</span>
-            </label>
-
-            <button type="submit">
-                Login
-            </button>
-
-        </form>
-
-        <div class="login-register">
-            Don't have an account?
-            <br>
-
-            <a href="register.php">Create new account</a>
         </div>
 
-    </main>
-</div>
+        <label class="remember">
+            <input type="checkbox" name="remember" value="1">
+            <span class="custom-check" aria-hidden="true"></span>
+            <span class="remember-text">Keep me logged in</span>
+        </label>
+
+        <button class="login-submit" type="submit">Sign in</button>
+
+    </form>
+
+    <p class="bottom">
+        Don't have an account?
+        <a href="register.php">Create account</a>
+    </p>
+
+</main>
 
 <script>
-/* ===== Mobile click fix ===== */
-document.addEventListener("touchend", function(event) {
-    let element = event.target.closest("a, button, [role='button']");
+document.querySelectorAll('[data-password-toggle]').forEach(function(button) {
+    button.addEventListener('click', function() {
+        const input = document.getElementById(button.dataset.passwordToggle);
+        const isHidden = input.type === 'password';
 
-    if (element) {
-        setTimeout(function() {
-            if (document.activeElement === element) {
-                element.blur();
-            }
-        }, 0);
-    }
-}, { passive: true });
-
-document.addEventListener("click", function(event) {
-    let element = event.target.closest("a, button, [role='button']");
-
-    if (element) {
-        setTimeout(function() {
-            if (document.activeElement === element) {
-                element.blur();
-            }
-        }, 0);
-    }
+        input.type = isHidden ? 'text' : 'password';
+        button.textContent = isHidden ? 'Hide' : 'Show';
+        button.setAttribute('aria-label', isHidden ? 'Hide password' : 'Show password');
+        button.setAttribute('aria-pressed', isHidden ? 'true' : 'false');
+    });
 });
 </script>
 

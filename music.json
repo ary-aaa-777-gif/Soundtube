@@ -6,7 +6,57 @@
         "file": "music_20261204_140642_715a748fd9fc.mp3",
         "cover": "cover_715a748fd9fc.jpg",
         "uploader": "Arya",
-        "likes": 1,
+        "likes": 0,
+        "saves": 0
+    },
+    {
+        "id": "6b12c932cf298",
+        "title": "Boro Zoodtar",
+        "artist": "Amin Tijay",
+        "file": "music_20261204_150746_4525dcb9d3ff.mp3",
+        "cover": "cover_4525dcb9d3ff.png",
+        "uploader": "Arya",
+        "likes": 0,
+        "saves": 0
+    },
+    {
+        "id": "6b12c949edc23",
+        "title": "BAD FAAZ",
+        "artist": "Sajad Shahi",
+        "file": "music_20261204_150809_2855610aef4e.mp3",
+        "cover": "cover_2855610aef4e.jpg",
+        "uploader": "Arya",
+        "likes": 0,
+        "saves": 0
+    },
+    {
+        "id": "6b12c999e3e38",
+        "title": "Do Se Sale",
+        "artist": "Matin Fattahi ft Sajad Shahi",
+        "file": "music_20261204_150929_53cc2906ca68.mp3",
+        "cover": "cover_53cc2906ca68.jpg",
+        "uploader": "Arya",
+        "likes": 0,
+        "saves": 0
+    },
+    {
+        "id": "6b12c9cfa623a",
+        "title": "Hunt",
+        "artist": "Big Shaggy",
+        "file": "music_20261204_151023_b31b9513e320.mp3",
+        "cover": "cover_b31b9513e320.jpg",
+        "uploader": "Arya",
+        "likes": 0,
+        "saves": 0
+    },
+    {
+        "id": "6b12c9eeb6afb",
+        "title": "Ghilivili",
+        "artist": "Amir Tataloo",
+        "file": "music_20261204_151054_c0aa55691d34.mp3",
+        "cover": "cover_c0aa55691d34.jpg",
+        "uploader": "Arya",
+        "likes": 0,
         "saves": 0
     }
 ]

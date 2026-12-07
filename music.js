@@ -1,462 +1,357 @@
 ﻿
-/* =========================================
-   MUSIC PLAYER — PLAYLIST VERSION
-========================================= */
+/* =========================================================
+   SOUNDTUBE MUSIC PLAYER
+   MySQL compatible - Mobile friendly
+   File: music.js
+========================================================= */
 
 (function () {
-
     "use strict";
 
-    let musicList = Array.isArray(window.musicPageList)
+    // -----------------------------------------------------
+    // DATA
+    // -----------------------------------------------------
+
+    const musicList = Array.isArray(window.musicPageList)
         ? window.musicPageList
         : [];
-
-    let currentMusicIndex = -1;
 
     const playlistContext = window.musicPlaylistContext || "music:all";
 
     const audio = document.getElementById("main-audio");
 
     const titleBox = document.getElementById("player-title");
-
     const artistBox = document.getElementById("player-artist");
-
     const coverBox = document.getElementById("player-cover-img");
 
     const playBtn = document.getElementById("play-btn");
-
     const progress = document.getElementById("music-progress");
 
     const currentTimeBox = document.getElementById("current-time");
-
     const durationBox = document.getElementById("duration");
 
-    let pausedForVideo = false;
-
     if (!audio) {
-
-        console.log("Music player not found.");
-
+        console.error("SoundTube: Audio element not found.");
         return;
-
     }
 
-    /* =========================================
-       HELPER FUNCTIONS
-    ========================================= */
+    let currentMusicIndex = -1;
+    let pausedForVideo = false;
+    let wasPlayingBeforeVideo = false;
 
-    function setPlayButton(isPlaying) {
+    // -----------------------------------------------------
+    // PATH HANDLING
+    // -----------------------------------------------------
 
-        if (playBtn) {
-            playBtn.textContent = isPlaying ? "⏸" : "▶";
+    function normalizeMediaPath(value, folder) {
+        if (!value) return "";
+
+        let path = String(value).trim();
+
+        path = path.replace(/\\/g, "/");
+        path = path.replace(/^\.\/+/, "");
+        path = path.replace(/^\/+/, "");
+
+        const prefix = folder + "/";
+
+        if (!path.toLowerCase().startsWith(prefix.toLowerCase())) {
+            path = prefix + path;
         }
 
+        return path.split("/").map(function (part) {
+            return encodeURIComponent(decodeURIComponentSafe(part));
+        }).join("/");
     }
 
-    function formatTime(time) {
-
-        if (!Number.isFinite(time) || time < 0) {
-            return "0:00";
+    function decodeURIComponentSafe(value) {
+        try {
+            return decodeURIComponent(value);
+        } catch (error) {
+            return value;
         }
-
-        const minutes = Math.floor(time / 60);
-
-        const seconds = Math.floor(time % 60);
-
-        return minutes + ":" + String(seconds).padStart(2, "0");
-
     }
 
     function getSongURL(song) {
+        if (!song || !song.file) return "";
 
-        return "music/" + encodeURIComponent(song.file);
-
+        return normalizeMediaPath(song.file, "music");
     }
 
     function getCoverURL(song) {
+        if (!song || !song.cover) return "";
 
-        if (!song.cover) {
-            return "";
+        return normalizeMediaPath(song.cover, "music-covers");
+    }
+
+    // -----------------------------------------------------
+    // HELPERS
+    // -----------------------------------------------------
+
+    function formatTime(seconds) {
+        if (!Number.isFinite(seconds) || seconds < 0) {
+            return "0:00";
         }
 
-        return "music-covers/" + encodeURIComponent(song.cover);
+        const minutes = Math.floor(seconds / 60);
+        const remainingSeconds = Math.floor(seconds % 60);
 
+        return minutes + ":" + String(remainingSeconds).padStart(2, "0");
+    }
+
+    function updatePlayButton(playing) {
+        if (!playBtn) return;
+
+        playBtn.textContent = playing ? "❚❚" : "▶";
+        playBtn.setAttribute("aria-label", playing ? "Pause" : "Play");
     }
 
     function updatePlayerInfo(song) {
+        if (!song) return;
 
         if (titleBox) {
-            titleBox.textContent = song.title || "Untitled";
+            titleBox.textContent = song.title || "Unknown title";
         }
 
         if (artistBox) {
-            artistBox.textContent = song.artist || "Unknown Artist";
+            artistBox.textContent = song.artist || "Unknown artist";
         }
 
         if (coverBox) {
+            const coverURL = getCoverURL(song);
 
-            if (song.cover) {
-                coverBox.src = getCoverURL(song);
+            if (coverURL) {
+                coverBox.onerror = function () {
+                    this.onerror = null;
+                    this.removeAttribute("src");
+                };
+
+                coverBox.src = coverURL;
             } else {
                 coverBox.removeAttribute("src");
             }
-
         }
-
     }
 
-    /* =========================================
-       SAVE PLAYER STATE
-    ========================================= */
+    function saveMusicState() {
+        try {
+            if (currentMusicIndex < 0 || !musicList[currentMusicIndex]) {
+                return;
+            }
 
-    function saveMusicState(playingOverride) {
+            const song = musicList[currentMusicIndex];
 
-        if (currentMusicIndex < 0) {
-            return;
+            const state = {
+                context: playlistContext,
+                id: song.id || "",
+                file: song.file || "",
+                time: audio.currentTime || 0,
+                playing: !audio.paused
+            };
+
+            localStorage.setItem("soundtube_music_state", JSON.stringify(state));
+
+        } catch (error) {
+            console.warn("Could not save music state:", error);
         }
-
-        const song = musicList[currentMusicIndex];
-
-        if (!song) {
-            return;
-        }
-
-        const songID = song.id || song.file;
-
-        localStorage.setItem(
-            "currentMusic",
-            String(currentMusicIndex)
-        );
-
-        localStorage.setItem(
-            "currentMusicId",
-            String(songID)
-        );
-
-        localStorage.setItem(
-            "currentMusicContext",
-            playlistContext
-        );
-
-        localStorage.setItem(
-            "musicTime",
-            String(audio.currentTime || 0)
-        );
-
-        const isPlaying = typeof playingOverride === "boolean"
-            ? playingOverride
-            : !audio.paused;
-
-        localStorage.setItem(
-            "musicPlaying",
-            isPlaying ? "true" : "false"
-        );
-
     }
 
-    /* =========================================
-       PLAY MUSIC
-    ========================================= */
+    function findSongIndex(id, file) {
+        return musicList.findIndex(function (song) {
+            if (id && String(song.id) === String(id)) {
+                return true;
+            }
+
+            if (file && String(song.file) === String(file)) {
+                return true;
+            }
+
+            return false;
+        });
+    }
+
+    // -----------------------------------------------------
+    // PLAY MUSIC
+    // -----------------------------------------------------
 
     function playMusic(index) {
+        index = Number(index);
 
-        if (!musicList[index]) {
+        if (!Number.isInteger(index) || index < 0 || index >= musicList.length) {
+            console.error("SoundTube: Invalid music index:", index);
+            return;
+        }
+
+        const song = musicList[index];
+        const songURL = getSongURL(song);
+
+        if (!songURL) {
+            console.error("SoundTube: Music file path is empty.", song);
             return;
         }
 
         currentMusicIndex = index;
 
-        const song = musicList[index];
-
         updatePlayerInfo(song);
 
-        audio.src = getSongURL(song);
-
+        audio.pause();
+        audio.removeAttribute("src");
         audio.load();
 
-        audio.play()
+        audio.src = songURL;
+        audio.load();
 
-            .then(function () {
+        updatePlayButton(false);
 
-                setPlayButton(true);
+        try {
+            const playPromise = audio.play();
 
-                saveMusicState(true);
+            if (playPromise && typeof playPromise.then === "function") {
+                playPromise.then(function () {
+                    updatePlayButton(true);
+                    saveMusicState();
+                }).catch(function (error) {
+                    updatePlayButton(false);
 
-                localStorage.removeItem("musicPausedForVideo");
+                    console.error("SoundTube playback error:", error);
+                    console.error("Music URL:", songURL);
+                });
+            }
 
-                pausedForVideo = false;
+        } catch (error) {
+            console.error("SoundTube playback error:", error);
+            console.error("Music URL:", songURL);
+        }
 
-            })
-
-            .catch(function (error) {
-
-                console.log("Playback error:", error);
-
-                setPlayButton(false);
-
-                saveMusicState(false);
-
-            });
-
+        saveMusicState();
     }
 
-    /* =========================================
-       PLAY / PAUSE
-    ========================================= */
+    // -----------------------------------------------------
+    // PLAY / PAUSE
+    // -----------------------------------------------------
 
     function toggleMusic() {
-
         if (audio.paused) {
-
-            if (currentMusicIndex < 0 && musicList.length > 0) {
-
-                playMusic(0);
-
+            if (!audio.src && musicList.length > 0) {
+                playMusic(currentMusicIndex >= 0 ? currentMusicIndex : 0);
                 return;
-
             }
 
-            audio.play()
+            const result = audio.play();
 
-                .then(function () {
-
-                    setPlayButton(true);
-
-                    saveMusicState(true);
-
-                })
-
-                .catch(function (error) {
-
-                    console.log("Playback error:", error);
-
+            if (result && typeof result.catch === "function") {
+                result.catch(function (error) {
+                    console.error("Music play error:", error);
                 });
+            }
 
         } else {
-
             audio.pause();
-
-            setPlayButton(false);
-
-            saveMusicState(false);
-
         }
-
     }
 
-    /* =========================================
-       NEXT TRACK
-    ========================================= */
+    // -----------------------------------------------------
+    // NEXT / PREVIOUS
+    // -----------------------------------------------------
 
     function nextMusic() {
+        if (!musicList.length) return;
 
-        if (musicList.length === 0) {
-            return;
+        let nextIndex = currentMusicIndex + 1;
+
+        if (nextIndex >= musicList.length) {
+            nextIndex = 0;
         }
 
-        currentMusicIndex++;
-
-        if (currentMusicIndex >= musicList.length) {
-            currentMusicIndex = 0;
-        }
-
-        playMusic(currentMusicIndex);
-
+        playMusic(nextIndex);
     }
-
-    /* =========================================
-       PREVIOUS TRACK
-    ========================================= */
 
     function previousMusic() {
+        if (!musicList.length) return;
 
-        if (musicList.length === 0) {
+        if (audio.currentTime > 3) {
+            audio.currentTime = 0;
             return;
         }
 
-        currentMusicIndex--;
+        let previousIndex = currentMusicIndex - 1;
 
-        if (currentMusicIndex < 0) {
-            currentMusicIndex = musicList.length - 1;
+        if (previousIndex < 0) {
+            previousIndex = musicList.length - 1;
         }
 
-        playMusic(currentMusicIndex);
-
+        playMusic(previousIndex);
     }
 
-    /* =========================================
-       RESTORE PLAYER
-    ========================================= */
+    // -----------------------------------------------------
+    // RESTORE PLAYER
+    // -----------------------------------------------------
 
     function restoreMusic() {
+        try {
+            const saved = localStorage.getItem("soundtube_music_state");
 
-        const savedContext = localStorage.getItem(
-            "currentMusicContext"
-        );
+            if (!saved) return;
 
-        const savedID = localStorage.getItem(
-            "currentMusicId"
-        );
+            const state = JSON.parse(saved);
 
-        const savedTime = localStorage.getItem(
-            "musicTime"
-        );
-
-        const wasPlaying = localStorage.getItem(
-            "musicPlaying"
-        );
-
-        let savedIndex = -1;
-
-        /*
-         * Restore by song ID when the same playlist
-         * is opened again.
-         */
-
-        if (
-            savedContext === playlistContext &&
-            savedID !== null
-        ) {
-
-            savedIndex = musicList.findIndex(function (song) {
-
-                return String(song.id || song.file) === savedID;
-
-            });
-
-        }
-
-        /*
-         * Compatibility with old music.js state.
-         * The old index was based on the full music.json list.
-         */
-
-        else if (
-            savedContext === null &&
-            playlistContext === "music:all"
-        ) {
-
-            const oldIndex = Number(
-                localStorage.getItem("currentMusic")
-            );
-
-            if (
-                Number.isInteger(oldIndex) &&
-                oldIndex >= 0 &&
-                oldIndex < musicList.length
-            ) {
-
-                savedIndex = oldIndex;
-
+            if (!state || state.context !== playlistContext) {
+                return;
             }
 
-        }
+            const index = findSongIndex(state.id, state.file);
 
-        if (
-            savedIndex < 0 ||
-            !musicList[savedIndex]
-        ) {
+            if (index < 0) return;
 
-            return;
+            currentMusicIndex = index;
 
-        }
+            const song = musicList[index];
+            const songURL = getSongURL(song);
 
-        currentMusicIndex = savedIndex;
+            if (!songURL) return;
 
-        const song = musicList[savedIndex];
+            updatePlayerInfo(song);
 
-        updatePlayerInfo(song);
+            audio.src = songURL;
+            audio.load();
 
-        audio.src = getSongURL(song);
+            audio.addEventListener("loadedmetadata", function restorePosition() {
+                audio.removeEventListener("loadedmetadata", restorePosition);
 
-        audio.load();
+                const savedTime = Number(state.time) || 0;
 
-        const targetTime = Math.max(
-            0,
-            Number(savedTime) || 0
-        );
-
-        audio.addEventListener(
-
-            "loadedmetadata",
-
-            function () {
-
-                if (Number.isFinite(audio.duration)) {
-
-                    audio.currentTime = Math.min(
-                        targetTime,
-                        audio.duration
-                    );
-
+                if (
+                    Number.isFinite(audio.duration) &&
+                    savedTime >= 0 &&
+                    savedTime < audio.duration
+                ) {
+                    audio.currentTime = savedTime;
                 }
 
-            },
+                // Do not autoplay automatically.
+                updatePlayButton(false);
 
-            { once: true }
+            }, { once: true });
 
-        );
-
-        if (wasPlaying === "true") {
-
-            audio.play()
-
-                .then(function () {
-
-                    setPlayButton(true);
-
-                })
-
-                .catch(function () {
-
-                    setPlayButton(false);
-
-                });
-
-        } else {
-
-            setPlayButton(false);
-
+        } catch (error) {
+            console.warn("Could not restore music:", error);
         }
-
     }
 
-    /* =========================================
-       AUDIO EVENTS
-    ========================================= */
-
-    audio.addEventListener("ended", function () {
-
-        nextMusic();
-
-    });
+    // -----------------------------------------------------
+    // AUDIO EVENTS
+    // -----------------------------------------------------
 
     audio.addEventListener("play", function () {
-
-        setPlayButton(true);
-
+        updatePlayButton(true);
+        saveMusicState();
     });
 
     audio.addEventListener("pause", function () {
-
-        setPlayButton(false);
-
+        updatePlayButton(false);
+        saveMusicState();
     });
 
     audio.addEventListener("timeupdate", function () {
-
-        if (!Number.isFinite(audio.duration) || audio.duration <= 0) {
-            return;
-        }
-
-        const percent = (
-            audio.currentTime / audio.duration
-        ) * 100;
-
-        if (progress) {
-            progress.value = percent;
-        }
-
         if (currentTimeBox) {
             currentTimeBox.textContent = formatTime(audio.currentTime);
         }
@@ -465,112 +360,151 @@
             durationBox.textContent = formatTime(audio.duration);
         }
 
-        saveMusicState();
-
+        if (progress && Number.isFinite(audio.duration) && audio.duration > 0) {
+            progress.value = (audio.currentTime / audio.duration) * 100;
+        }
     });
 
-    /* =========================================
-       SEEK
-    ========================================= */
+    audio.addEventListener("loadedmetadata", function () {
+        if (durationBox) {
+            durationBox.textContent = formatTime(audio.duration);
+        }
+    });
+
+    audio.addEventListener("ended", function () {
+        nextMusic();
+    });
+
+    audio.addEventListener("error", function () {
+        const song = musicList[currentMusicIndex];
+
+        console.error("SoundTube audio loading error:", audio.error);
+
+        if (song) {
+            console.error("Failed music file:", getSongURL(song));
+        }
+
+        updatePlayButton(false);
+    });
+
+    // -----------------------------------------------------
+    // PROGRESS SEEK
+    // -----------------------------------------------------
 
     if (progress) {
-
         progress.addEventListener("input", function () {
-
             if (
                 Number.isFinite(audio.duration) &&
                 audio.duration > 0
             ) {
-
-                audio.currentTime = (
-                    Number(this.value) / 100
-                ) * audio.duration;
-
+                audio.currentTime =
+                    (Number(progress.value) / 100) * audio.duration;
             }
-
         });
-
     }
 
-    /* =========================================
-       VIDEO INTEGRATION
-    ========================================= */
+    // -----------------------------------------------------
+    // VIDEO INTEGRATION
+    // -----------------------------------------------------
 
     function pauseMusicForVideo() {
-
         if (!audio.paused) {
-
+            wasPlayingBeforeVideo = true;
             pausedForVideo = true;
-
             audio.pause();
-
-            saveMusicState(true);
-
-            localStorage.setItem(
-                "musicPausedForVideo",
-                "true"
-            );
-
+        } else {
+            wasPlayingBeforeVideo = false;
         }
-
     }
 
     function resumeMusicAfterVideo() {
-
-        const shouldResume =
-            pausedForVideo ||
-            localStorage.getItem("musicPausedForVideo") === "true";
-
-        if (!shouldResume) {
+        if (!pausedForVideo || !wasPlayingBeforeVideo) {
+            pausedForVideo = false;
             return;
         }
 
         pausedForVideo = false;
 
-        localStorage.removeItem("musicPausedForVideo");
+        const result = audio.play();
 
-        audio.play()
-
-            .then(function () {
-
-                setPlayButton(true);
-
-                saveMusicState(true);
-
-            })
-
-            .catch(function () {
-
-                setPlayButton(false);
-
-                console.log("Waiting for user interaction.");
-
+        if (result && typeof result.catch === "function") {
+            result.catch(function (error) {
+                console.warn("Music could not resume after video:", error);
             });
-
+        }
     }
 
-    /* =========================================
-       GLOBAL FUNCTIONS
-    ========================================= */
+    document.addEventListener("play", function (event) {
+        const target = event.target;
+
+        if (
+            target &&
+            target.tagName === "VIDEO"
+        ) {
+            pauseMusicForVideo();
+        }
+    }, true);
+
+    document.addEventListener("pause", function (event) {
+        const target = event.target;
+
+        if (
+            target &&
+            target.tagName === "VIDEO"
+        ) {
+            const videos = document.querySelectorAll("video");
+
+            let anotherVideoPlaying = false;
+
+            videos.forEach(function (video) {
+                if (video !== target && !video.paused && !video.ended) {
+                    anotherVideoPlaying = true;
+                }
+            });
+
+            if (!anotherVideoPlaying) {
+                resumeMusicAfterVideo();
+            }
+        }
+    }, true);
+
+    document.addEventListener("ended", function (event) {
+        if (
+            event.target &&
+            event.target.tagName === "VIDEO"
+        ) {
+            resumeMusicAfterVideo();
+        }
+    }, true);
+
+    // -----------------------------------------------------
+    // GLOBAL FUNCTIONS
+    // -----------------------------------------------------
 
     window.playMusic = playMusic;
-
     window.toggleMusic = toggleMusic;
-
     window.nextMusic = nextMusic;
-
     window.previousMusic = previousMusic;
 
     window.pauseMusicForVideo = pauseMusicForVideo;
-
     window.resumeMusicAfterVideo = resumeMusicAfterVideo;
 
-    window.formatTime = formatTime;
+    window.getCurrentMusicIndex = function () {
+        return currentMusicIndex;
+    };
 
-    /* =========================================
-       START
-    ========================================= */
+    window.getCurrentMusic = function () {
+        return currentMusicIndex >= 0
+            ? musicList[currentMusicIndex]
+            : null;
+    };
+
+    // -----------------------------------------------------
+    // START
+    // -----------------------------------------------------
 
     restoreMusic();
+
+    console.log("SoundTube music player loaded successfully.");
 
 })();

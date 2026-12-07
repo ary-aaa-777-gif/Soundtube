@@ -1,293 +1,145 @@
-﻿<?php
+﻿
+<?php
 
-require "auth.php";
+require_once __DIR__ . '/auth.php';
 
-
-if(
-    !$isLoggedIn
-    ||
-    $currentUser["role"]!="admin"
-){
-
-    header("Location: index.php");
+if (
+    !$isLoggedIn ||
+    empty($currentUser['id']) ||
+    ($currentUser['role'] ?? '') !== 'admin'
+) {
+    header('Location: index.php');
     exit;
-
 }
 
-
-
-$musicFile = "music.json";
-$userFile = "users.json";
-
-
-$file = $_POST["file"] ?? "";
-
-
-if($file==""){
-
-    header("Location: settings.php");
+if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
+    header('Location: settings.php');
     exit;
-
 }
 
+$fileInput = trim((string)($_POST['file'] ?? ''));
+$idInput = trim((string)($_POST['id'] ?? ''));
 
-
-$file = basename($file);
-
-
-
-
-
-// خواندن موزیک ها
-
-$musics=[];
-
-
-if(file_exists($musicFile)){
-
-
-    $musics=json_decode(
-
-        file_get_contents($musicFile),
-
-        true
-
-    );
-
-
+if ($fileInput === '' && $idInput === '') {
+    header('Location: settings.php');
+    exit;
 }
 
-
-
-if(!is_array($musics)){
-
-    $musics=[];
-
-}
-
-
-
-
-
-$newMusics=[];
-
-
-
-foreach($musics as $music){
-
-
-
-    if(
-        isset($music["file"])
-        &&
-        $music["file"]==$file
-    ){
-
-
-
-        // حذف فایل موزیک
-
-        if(file_exists("music/".$file)){
-
-
-            unlink("music/".$file);
-
-
-        }
-
-
-
-
-
-        // حذف کاور
-
-        if(
-            isset($music["cover"])
-            &&
-            $music["cover"]!=""
-            &&
-            file_exists("music-covers/".$music["cover"])
-        ){
-
-
-            unlink("music-covers/".$music["cover"]);
-
-
-        }
-
-
-
-        continue;
-
-
-    }
-
-
-
-
-    $newMusics[]=$music;
-
-
-}
-
-
-
-
-
-
-// ذخیره موزیک های باقی مانده
-
-
-file_put_contents(
-
-    $musicFile,
-
-    json_encode(
-
-        $newMusics,
-
-        JSON_PRETTY_PRINT |
-
-        JSON_UNESCAPED_UNICODE
-
-    )
-
-);
-
-
-
-
-
-
-
-
-
-// حذف لایک و سیو موزیک از کاربران
-
-
-$users=[];
-
-
-if(file_exists($userFile)){
-
-
-    $users=json_decode(
-
-        file_get_contents($userFile),
-
-        true
-
-    );
-
-
-}
-
-
-
-if(!is_array($users)){
-
-    $users=[];
-
-}
-
-
-
-
-
-
-
-foreach($users as &$user){
-
-
-
-    if(isset($user["liked_music"])){
-
-
-        $user["liked_music"]=array_values(
-
-            array_filter(
-
-                $user["liked_music"],
-
-                function($item) use ($file){
-
-                    return $item!=$file;
-
-                }
-
-            )
-
+$fileInput = str_replace('\\', '/', $fileInput);
+$fileName = $fileInput !== '' ? basename($fileInput) : '';
+
+try {
+    $pdo->beginTransaction();
+
+    if ($idInput !== '') {
+        $findTrack = $pdo->prepare(
+            'SELECT id, file, cover_path
+             FROM music_tracks
+             WHERE id = ?
+             LIMIT 1
+             FOR UPDATE'
         );
 
+        $findTrack->execute([$idInput]);
 
-    }
-
-
-
-
-
-
-    if(isset($user["saved_music"])){
-
-
-        $user["saved_music"]=array_values(
-
-            array_filter(
-
-                $user["saved_music"],
-
-                function($item) use ($file){
-
-                    return $item!=$file;
-
-                }
-
-            )
-
+    } else {
+        $findTrack = $pdo->prepare(
+            'SELECT id, file, cover_path
+             FROM music_tracks
+             WHERE file = ? OR file = ?
+             ORDER BY created_at DESC
+             LIMIT 1
+             FOR UPDATE'
         );
 
-
+        $findTrack->execute([$fileInput, $fileName]);
     }
 
+    $track = $findTrack->fetch(PDO::FETCH_ASSOC);
 
+    if (!$track) {
+        $pdo->rollBack();
+        header('Location: settings.php');
+        exit;
+    }
 
+    $musicId = (string)$track['id'];
+    $storedFile = (string)$track['file'];
+    $storedCover = (string)($track['cover_path'] ?? '');
 
+    $possibleRefs = array_values(array_unique([
+        $storedFile,
+        basename($storedFile),
+        'music/' . basename($storedFile)
+    ]));
+
+    $placeholders = implode(',', array_fill(0, count($possibleRefs), '?'));
+
+    $deleteLikes = $pdo->prepare(
+        'DELETE FROM user_music_likes
+         WHERE music_id = ?
+            OR music_ref IN (' . $placeholders . ')'
+    );
+
+    $deleteLikes->execute(array_merge([$musicId], $possibleRefs));
+
+    $deleteSaves = $pdo->prepare(
+        'DELETE FROM user_music_saves
+         WHERE music_id = ?
+            OR music_ref IN (' . $placeholders . ')'
+    );
+
+    $deleteSaves->execute(array_merge([$musicId], $possibleRefs));
+
+    $deleteTrack = $pdo->prepare(
+        'DELETE FROM music_tracks WHERE id = ?'
+    );
+
+    $deleteTrack->execute([$musicId]);
+
+    $pdo->commit();
+
+    /*
+     * Remove only files inside the expected media folders.
+     * basename prevents a database value from escaping those folders.
+     */
+
+    $musicName = basename(str_replace('\\', '/', $storedFile));
+    $coverName = basename(str_replace('\\', '/', $storedCover));
+
+    if ($musicName !== '') {
+        $musicPath = __DIR__ . DIRECTORY_SEPARATOR .
+            'music' . DIRECTORY_SEPARATOR . $musicName;
+
+        if (is_file($musicPath)) {
+            if (!@unlink($musicPath)) {
+                error_log('[Soundtube] Could not delete music file: ' . $musicPath);
+            }
+        }
+    }
+
+    if (
+        $coverName !== '' &&
+        $coverName !== 'default.png'
+    ) {
+        $coverPath = __DIR__ . DIRECTORY_SEPARATOR .
+            'music-covers' . DIRECTORY_SEPARATOR . $coverName;
+
+        if (is_file($coverPath)) {
+            if (!@unlink($coverPath)) {
+                error_log('[Soundtube] Could not delete cover: ' . $coverPath);
+            }
+        }
+    }
+
+} catch (Throwable $e) {
+
+    if ($pdo->inTransaction()) {
+        $pdo->rollBack();
+    }
+
+    error_log('[Soundtube Delete Music] ' . $e->getMessage());
 }
 
-
-
-unset($user);
-
-
-
-
-
-
-file_put_contents(
-
-    $userFile,
-
-    json_encode(
-
-        $users,
-
-        JSON_PRETTY_PRINT |
-
-        JSON_UNESCAPED_UNICODE
-
-    )
-
-);
-
-
-
-
-
-
-
-header("Location: settings.php");
-
+header('Location: settings.php');
 exit;
-
-
-?>
