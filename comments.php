@@ -1,869 +1,879 @@
 ﻿
 <?php
+require_once __DIR__ . '/auth.php';
 
-require "auth.php";
+if (!isset($pdo) || !($pdo instanceof PDO)) {
+    http_response_code(500);
+    exit('Database connection unavailable.');
+}
 
-$commentsFile = "comments.json";
+function st_comment_h($value): string {
+    return htmlspecialchars((string)$value, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
+}
 
-$videoID = trim($_GET["id"] ?? "");
+function st_comment_initial(string $name): string {
+    return function_exists('mb_substr')
+        ? (string)mb_substr($name, 0, 1, 'UTF-8')
+        : substr($name, 0, 1);
+}
 
-if ($videoID === "" || !preg_match('/^[a-zA-Z0-9_.-]+$/', $videoID)) {
+$ref = trim((string)($_GET['id'] ?? ''));
+
+if ($ref === '' || strlen($ref) > 255 || strpos($ref, "\0") !== false) {
     http_response_code(400);
-    exit("Invalid video ID");
+    exit('Invalid video reference.');
+}
+
+try {
+    $videoStmt = $pdo->prepare(
+        'SELECT id, file, caption
+         FROM videos
+         WHERE id = ? OR file = ?
+         LIMIT 1'
+    );
+
+    $videoStmt->execute([$ref, $ref]);
+    $video = $videoStmt->fetch(PDO::FETCH_ASSOC);
+
+    if (!$video) {
+        http_response_code(404);
+        exit('Video not found.');
+    }
+} catch (Throwable $e) {
+    error_log('[SoundTube Comments] Video lookup: ' . $e->getMessage());
+    http_response_code(500);
+    exit('Could not load this video.');
+}
+
+$videoId = (string)$video['id'];
+$videoFile = (string)$video['file'];
+
+$userId = $isLoggedIn ? (int)$currentUser['id'] : 0;
+$isAdmin = $isLoggedIn && (($currentUser['role'] ?? '') === 'admin');
+
+if (empty($_SESSION['soundtube_comment_csrf'])) {
+    $_SESSION['soundtube_comment_csrf'] = bin2hex(random_bytes(32));
+}
+
+$csrf = (string)$_SESSION['soundtube_comment_csrf'];
+$error = '';
+$success = '';
+
+/* =========================
+   ADD / DELETE COMMENTS
+========================= */
+
+if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+
+    $postedToken = (string)($_POST['csrf_token'] ?? '');
+
+    if (!hash_equals($csrf, $postedToken)) {
+
+        $error = 'Your session expired. Refresh the page and try again.';
+
+    } elseif (!$isLoggedIn) {
+
+        $error = 'Please log in to continue.';
+
+    } else {
+
+        $action = (string)($_POST['action'] ?? '');
+
+        if ($action === 'add') {
+
+            $content = trim((string)($_POST['comment'] ?? ''));
+
+            $length = function_exists('mb_strlen')
+                ? mb_strlen($content, 'UTF-8')
+                : strlen($content);
+
+            if ($content === '') {
+
+                $error = 'Comment cannot be empty.';
+
+            } elseif ($length > 2000) {
+
+                $error = 'Comment is too long. Maximum 2000 characters.';
+
+            } else {
+
+                try {
+
+                    $insert = $pdo->prepare(
+                        'INSERT INTO comments
+                        (
+                            video_ref,
+                            video_id,
+                            video_file,
+                            user_id,
+                            legacy_user_id,
+                            username,
+                            content,
+                            date_label,
+                            created_at
+                        )
+                        VALUES (?, ?, ?, ?, NULL, ?, ?, ?, NOW())'
+                    );
+
+                    $username = trim(
+                        (string)($currentUser['username'] ?? 'User')
+                    ) ?: 'User';
+
+                    $insert->execute([
+                        $videoId,
+                        $videoId,
+                        $videoFile,
+                        $userId,
+                        $username,
+                        $content,
+                        date('d M Y H:i')
+                    ]);
+
+                    header(
+                        'Location: comments.php?id=' .
+                        rawurlencode($videoId) .
+                        '&success=1#comment-latest',
+                        true,
+                        303
+                    );
+
+                    exit;
+
+                } catch (Throwable $e) {
+
+                    error_log('[SoundTube Comments] Insert: ' . $e->getMessage());
+
+                    $error = 'Could not save your comment. Please try again.';
+                }
+            }
+
+        } elseif ($action === 'delete') {
+
+            $commentId = filter_var(
+                $_POST['comment_id'] ?? null,
+                FILTER_VALIDATE_INT
+            );
+
+            if (!$commentId || $commentId < 1) {
+
+                $error = 'Invalid comment.';
+
+            } else {
+
+                try {
+
+                    if ($isAdmin) {
+
+                        $delete = $pdo->prepare(
+                            'DELETE FROM comments
+                             WHERE id = ?
+                             AND (
+                                video_id = ?
+                                OR video_ref = ?
+                                OR video_file = ?
+                             )'
+                        );
+
+                        $delete->execute([
+                            $commentId,
+                            $videoId,
+                            $videoId,
+                            $videoFile
+                        ]);
+
+                    } else {
+
+                        $delete = $pdo->prepare(
+                            'DELETE FROM comments
+                             WHERE id = ?
+                             AND user_id = ?
+                             AND (
+                                video_id = ?
+                                OR video_ref = ?
+                                OR video_file = ?
+                             )'
+                        );
+
+                        $delete->execute([
+                            $commentId,
+                            $userId,
+                            $videoId,
+                            $videoId,
+                            $videoFile
+                        ]);
+                    }
+
+                    if ($delete->rowCount() > 0) {
+
+                        header(
+                            'Location: comments.php?id=' .
+                            rawurlencode($videoId) .
+                            '&deleted=1#comment-latest',
+                            true,
+                            303
+                        );
+
+                        exit;
+                    }
+
+                    $error = 'You cannot delete this comment.';
+
+                } catch (Throwable $e) {
+
+                    error_log('[SoundTube Comments] Delete: ' . $e->getMessage());
+
+                    $error = 'Could not delete the comment.';
+                }
+            }
+
+        } else {
+
+            $error = 'Invalid request.';
+        }
+    }
 }
 
 /* =========================
    LOAD COMMENTS
 ========================= */
 
-$comments = [];
-
-if (file_exists($commentsFile)) {
-
-    $handle = fopen($commentsFile, "r");
-
-    if ($handle) {
-
-        flock($handle, LOCK_SH);
-
-        $content = stream_get_contents($handle);
-
-        flock($handle, LOCK_UN);
-
-        fclose($handle);
-
-        $data = json_decode($content, true);
-
-        if (is_array($data)) {
-
-            // Support old grouped format
-            if (isset($data[$videoID]) && is_array($data[$videoID])) {
-
-                foreach ($data[$videoID] as $item) {
-
-                    if (!is_array($item)) continue;
-
-                    $comments[] = [
-                        "video_id" => $videoID,
-                        "username" => $item["username"] ?? $item["user"] ?? "Guest",
-                        "text" => $item["text"] ?? "",
-                        "date" => $item["date"] ?? ""
-                    ];
-
-                }
-
-            }
-
-            // Support flat format
-            foreach ($data as $item) {
-
-                if (
-                    is_array($item) &&
-                    isset($item["video_id"]) &&
-                    $item["video_id"] === $videoID
-                ) {
-
-                    $comments[] = $item;
-
-                }
-
-            }
-
-        }
-
-    }
-
-}
-
-/* =========================
-   SUBMIT COMMENT
-========================= */
-
-$error = "";
-
-if ($_SERVER["REQUEST_METHOD"] === "POST") {
-
-    if (!$currentUser) {
-
-        $error = "Please login to comment.";
-
-    } else {
-
-        $text = trim($_POST["comment"] ?? "");
-
-        if ($text === "") {
-
-            $error = "Comment cannot be empty.";
-
-        } elseif (function_exists("mb_strlen") && mb_strlen($text, "UTF-8") > 2000) {
-
-            $error = "Comment is too long.";
-
-        } elseif (!function_exists("mb_strlen") && strlen($text) > 6000) {
-
-            $error = "Comment is too long.";
-
-        } else {
-
-            $handle = fopen($commentsFile, "c+");
-
-            if ($handle && flock($handle, LOCK_EX)) {
-
-                rewind($handle);
-
-                $content = stream_get_contents($handle);
-
-                $data = json_decode($content, true);
-
-                $allComments = [];
-
-                if (is_array($data)) {
-
-                    // Convert old grouped structure to flat structure
-                    foreach ($data as $key => $value) {
-
-                        if (!is_array($value)) continue;
-
-                        if (isset($value["video_id"])) {
-
-                            $allComments[] = $value;
-
-                        } else {
-
-                            foreach ($value as $item) {
-
-                                if (!is_array($item)) continue;
-
-                                $allComments[] = [
-                                    "video_id" => $key,
-                                    "username" => $item["username"] ?? $item["user"] ?? "Guest",
-                                    "text" => $item["text"] ?? "",
-                                    "date" => $item["date"] ?? ""
-                                ];
-
-                            }
-
-                        }
-
-                    }
-
-                }
-
-                $allComments[] = [
-
-                    "video_id" => $videoID,
-
-                    "user_id" => $currentUser["id"] ?? "",
-
-                    "username" => $currentUser["username"] ?? "User",
-
-                    "text" => $text,
-
-                    "date" => date("d M Y H:i")
-
-                ];
-
-                $json = json_encode(
-                    $allComments,
-                    JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE
-                );
-
-                $saved = false;
-
-                if ($json !== false) {
-
-                    rewind($handle);
-
-                    if (ftruncate($handle, 0)) {
-
-                        $saved = fwrite($handle, $json) !== false;
-
-                        fflush($handle);
-
-                    }
-
-                }
-
-                flock($handle, LOCK_UN);
-
-                fclose($handle);
-
-                if ($saved) {
-
-                    header("Location: comments.php?id=" . urlencode($videoID) . "&sent=1");
-                    exit;
-
-                } else {
-
-                    $error = "Could not save your comment.";
-
-                }
-
-            } else {
-
-                if ($handle) fclose($handle);
-
-                $error = "Could not access comments file.";
-
-            }
-
-        }
-
-    }
-
-}
-
-/* =========================
-   HELPERS
-========================= */
-
-function commentEscape($value) {
-
-    return htmlspecialchars(
-        (string)$value,
-        ENT_QUOTES,
-        "UTF-8"
+try {
+
+    $list = $pdo->prepare(
+        'SELECT
+            c.id,
+            c.user_id,
+            c.legacy_user_id,
+            c.username AS saved_username,
+            c.content,
+            c.date_label,
+            c.created_at,
+
+            COALESCE(
+                NULLIF(u.username, \'\'),
+                NULLIF(c.username, \'\'),
+                \'User\'
+            ) AS display_username,
+
+            u.profile_image
+
+         FROM comments c
+
+         LEFT JOIN users u
+            ON u.id = COALESCE(c.user_id, c.legacy_user_id)
+
+         WHERE
+            c.video_id = ?
+            OR c.video_ref = ?
+            OR c.video_ref = ?
+            OR c.video_file = ?
+
+         ORDER BY c.id DESC'
     );
 
+    $list->execute([
+        $videoId,
+        $videoId,
+        $videoFile,
+        $videoFile
+    ]);
+
+    $comments = $list->fetchAll(PDO::FETCH_ASSOC);
+
+} catch (Throwable $e) {
+
+    error_log('[SoundTube Comments] List: ' . $e->getMessage());
+
+    http_response_code(500);
+    exit('Could not load comments.');
 }
 
-$sent = isset($_GET["sent"]);
+/* =========================
+   PAGE SETTINGS
+========================= */
+
+$theme = (string)($_COOKIE['theme'] ?? 'dark');
+
+if (!in_array($theme, ['dark', 'red', 'blue', 'purple', 'light'], true)) {
+    $theme = 'dark';
+}
+
+if (isset($_GET['success'])) {
+    $success = 'Your comment was published successfully.';
+} elseif (isset($_GET['deleted'])) {
+    $success = 'Comment deleted successfully.';
+}
+
+$caption = trim((string)($video['caption'] ?? ''));
 
 ?>
 
-<!DOCTYPE html>
+<!doctype html>
 <html lang="en" dir="ltr">
 
 <head>
 
-<meta charset="UTF-8">
+<meta charset="utf-8">
 
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="viewport"
+      content="width=device-width, initial-scale=1, viewport-fit=cover">
 
-<meta name="theme-color" content="#090909">
+<meta name="theme-color" content="#101014">
 
-<title>Comments</title>
+<title>Comments | SoundTube</title>
 
 <link rel="stylesheet" href="style.css">
 
 <style>
 
-/* =========================
-   COMMENTS PAGE
-   ISOLATED DESIGN
-========================= */
+#st-comments {
+    --bg:#0b0b10;
+    --card:rgba(25,25,34,.88);
+    --card2:#171720;
+    --text:#f7f5fb;
+    --muted:#a19caf;
+    --line:rgba(255,255,255,.09);
+    --accent:#a855f7;
 
-#comments-page {
-    --comments-bg: #090909;
-    --comments-card: #171717;
-    --comments-border: rgba(255,255,255,.08);
-    --comments-accent: #e50914;
-    --comments-muted: #999;
-
-    background: var(--comments-bg) !important;
-    color: #fff !important;
-
-    min-height: 100vh;
-    padding: 20px 0 45px !important;
-
-    font-family: Arial, Helvetica, sans-serif;
+    min-height:100vh;
+    padding:22px 14px 42px;
+    background:var(--bg);
+    color:var(--text);
+    font-family:Arial,Helvetica,sans-serif;
 }
 
-#comments-page *,
-#comments-page *::before,
-#comments-page *::after {
-    box-sizing: border-box;
+#st-comments.light {
+    --bg:#f4f3f8;
+    --card:rgba(255,255,255,.92);
+    --card2:#fff;
+    --text:#211d29;
+    --muted:#777181;
+    --line:rgba(25,15,40,.12);
 }
 
-.comments-wrapper {
-    width: 100%;
-    max-width: 720px;
+#st-comments.red { --accent:#e50914; }
+#st-comments.blue { --accent:#2786ff; }
+#st-comments.purple { --accent:#a855f7; }
 
-    margin: 0 auto;
-    padding: 0 20px;
+#st-comments * {
+    box-sizing:border-box;
 }
 
-/* HEADER */
-
-.comments-header {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-
-    padding: 18px 0 24px;
-
-    border-bottom: 1px solid var(--comments-border);
-
-    margin-bottom: 25px;
+.st-wrap {
+    max-width:760px;
+    width:100%;
+    margin:auto;
 }
 
-.comments-title {
-    display: flex;
-    align-items: center;
-    gap: 12px;
+.st-top {
+    display:flex;
+    align-items:center;
+    justify-content:space-between;
+    gap:12px;
+    padding:8px 2px 18px;
+    border-bottom:1px solid var(--line);
+    margin-bottom:20px;
 }
 
-.comments-title h2 {
-    margin: 0 !important;
-
-    color: #fff !important;
-
-    font-size: 25px;
-    font-weight: 800;
+.st-title {
+    display:flex;
+    align-items:center;
+    gap:12px;
+    min-width:0;
 }
 
-.comments-title .comment-icon {
-    width: 43px;
-    height: 43px;
-
-    display: flex;
-    align-items: center;
-    justify-content: center;
-
-    border-radius: 14px;
-
-    background: rgba(229,9,20,.13);
-
-    font-size: 22px;
+.st-icon {
+    width:47px;
+    height:47px;
+    display:grid;
+    place-items:center;
+    flex:none;
+    border-radius:16px;
+    background:color-mix(in srgb,var(--accent) 18%,transparent);
+    font-size:23px;
 }
 
-.comments-count {
-    color: var(--comments-muted);
-
-    font-size: 13px;
+.st-title h1 {
+    margin:0;
+    color:var(--text);
+    font-size:23px;
 }
 
-/* SUCCESS */
-
-.comment-success {
-    padding: 14px 17px;
-
-    margin-bottom: 20px;
-
-    border-radius: 14px;
-
-    background: rgba(34,197,94,.10);
-
-    border: 1px solid rgba(34,197,94,.2);
-
-    color: #4ade80;
-
-    font-size: 14px;
+.st-sub {
+    margin:5px 0 0;
+    color:var(--muted);
+    font-size:12px;
+    overflow-wrap:anywhere;
 }
 
-/* ERROR */
-
-.comment-error {
-    padding: 14px 17px;
-
-    margin-bottom: 20px;
-
-    border-radius: 14px;
-
-    background: rgba(239,68,68,.10);
-
-    border: 1px solid rgba(239,68,68,.2);
-
-    color: #ff7777;
-
-    font-size: 14px;
+.st-count {
+    padding:8px 12px;
+    border:1px solid var(--line);
+    border-radius:30px;
+    background:var(--card);
+    color:var(--muted);
+    font-size:12px;
+    white-space:nowrap;
 }
 
-/* COMMENT CARD */
-
-.comments-list {
-    display: flex;
-    flex-direction: column;
-
-    gap: 14px;
+.st-alert {
+    padding:13px 15px;
+    border-radius:13px;
+    margin-bottom:14px;
+    font-size:13px;
 }
 
-.comment-card {
-    width: 100%;
-
-    padding: 19px;
-
-    background: linear-gradient(
-        145deg,
-        #1b1b1b,
-        #131313
-    );
-
-    border: 1px solid var(--comments-border);
-
-    border-radius: 18px;
-
-    transition: border-color .2s ease;
+.st-alert.ok {
+    background:rgba(34,197,94,.1);
+    border:1px solid rgba(34,197,94,.2);
+    color:#4ade80;
 }
 
-.comment-card:hover {
-    border-color: rgba(229,9,20,.35);
+.st-alert.err {
+    background:rgba(239,68,68,.1);
+    border:1px solid rgba(239,68,68,.2);
+    color:#ff8585;
 }
 
-.comment-user {
-    display: flex;
-    align-items: center;
-
-    gap: 12px;
-
-    margin-bottom: 13px;
+.st-list {
+    display:flex;
+    flex-direction:column;
+    gap:12px;
 }
 
-.comment-avatar {
-    width: 42px;
-    height: 42px;
-
-    flex-shrink: 0;
-
-    display: flex;
-    align-items: center;
-    justify-content: center;
-
-    border-radius: 50%;
-
-    background: rgba(229,9,20,.15);
-
-    color: #ff454f;
-
-    font-size: 17px;
-    font-weight: bold;
+.st-card,
+.st-form,
+.st-empty {
+    background:var(--card);
+    border:1px solid var(--line);
+    border-radius:19px;
+    backdrop-filter:blur(18px);
+    -webkit-backdrop-filter:blur(18px);
+    box-shadow:0 10px 28px rgba(0,0,0,.08);
 }
 
-.comment-user-info {
-    min-width: 0;
-    flex: 1;
+.st-card {
+    padding:17px;
 }
 
-.comment-username {
-    display: block;
-
-    color: #fff;
-
-    font-size: 15px;
-    font-weight: bold;
-
-    overflow-wrap: anywhere;
+.st-author {
+    display:flex;
+    align-items:center;
+    gap:11px;
 }
 
-.comment-date {
-    display: block;
-
-    margin-top: 5px;
-
-    color: #777;
-
-    font-size: 11px;
+.st-avatar {
+    width:44px;
+    height:44px;
+    flex:none;
+    display:grid;
+    place-items:center;
+    overflow:hidden;
+    border-radius:50%;
+    background:color-mix(in srgb,var(--accent) 18%,var(--card2));
+    color:var(--accent);
+    font-weight:800;
 }
 
-.comment-text {
-    margin: 0;
-
-    color: #ddd;
-
-    font-size: 14px;
-
-    line-height: 1.9;
-
-    overflow-wrap: anywhere;
-
-    white-space: pre-wrap;
+.st-avatar img {
+    width:100%;
+    height:100%;
+    object-fit:cover;
 }
 
-/* EMPTY STATE */
-
-.comments-empty {
-    padding: 38px 20px;
-
-    text-align: center;
-
-    background: #141414;
-
-    border: 1px dashed #303030;
-
-    border-radius: 20px;
+.st-user {
+    min-width:0;
+    flex:1;
 }
 
-.comments-empty-icon {
-    font-size: 38px;
-
-    margin-bottom: 14px;
+.st-name {
+    display:block;
+    color:var(--text);
+    font-size:14px;
+    font-weight:700;
+    overflow-wrap:anywhere;
 }
 
-.comments-empty h3 {
-    margin: 0 0 8px;
-
-    color: #fff;
-
-    font-size: 17px;
+.st-date {
+    display:block;
+    margin-top:4px;
+    color:var(--muted);
+    font-size:11px;
 }
 
-.comments-empty p {
-    margin: 0;
-
-    color: #888;
-
-    font-size: 13px;
+.st-body {
+    margin:13px 0 0;
+    color:var(--text);
+    font-size:14px;
+    line-height:1.9;
+    white-space:pre-wrap;
+    overflow-wrap:anywhere;
 }
 
-/* FORM */
-
-.comment-form-card {
-    margin-top: 30px;
-
-    padding: 20px;
-
-    background: #151515;
-
-    border: 1px solid var(--comments-border);
-
-    border-radius: 20px;
+.st-delete {
+    margin-top:11px;
+    padding:8px 11px;
+    border:1px solid rgba(239,68,68,.2);
+    border-radius:10px;
+    background:rgba(239,68,68,.08);
+    color:#ff7777;
+    font-size:12px;
+    cursor:pointer;
 }
 
-.comment-form-title {
-    margin: 0 0 15px;
-
-    color: #fff;
-
-    font-size: 16px;
-    font-weight: bold;
+.st-empty {
+    padding:38px 18px;
+    text-align:center;
 }
 
-.comment-textarea {
-    display: block;
-
-    width: 100% !important;
-    min-height: 115px;
-
-    padding: 16px;
-
-    background: #0d0d0d !important;
-
-    border: 1px solid #303030 !important;
-
-    border-radius: 14px !important;
-
-    outline: none !important;
-
-    color: #fff !important;
-
-    font-family: inherit;
-
-    font-size: 14px;
-
-    line-height: 1.8;
-
-    resize: vertical;
-
-    transition: border-color .2s;
+.st-empty .emoji {
+    font-size:36px;
 }
 
-.comment-textarea:focus {
-    border-color: var(--comments-accent) !important;
-
-    box-shadow: 0 0 0 3px rgba(229,9,20,.10) !important;
+.st-empty h2 {
+    margin:10px 0 7px;
+    font-size:17px;
+    color:var(--text);
 }
 
-.comment-textarea::placeholder {
-    color: #777;
+.st-empty p {
+    margin:0;
+    color:var(--muted);
+    font-size:13px;
 }
 
-.comment-form-footer {
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-
-    gap: 12px;
-
-    margin-top: 14px;
+.st-form {
+    margin-top:20px;
+    padding:17px;
 }
 
-.comment-hint {
-    color: #777;
-
-    font-size: 11px;
+.st-form h2 {
+    margin:0 0 13px;
+    color:var(--text);
+    font-size:16px;
 }
 
-.comment-submit {
-    min-width: 115px;
-    min-height: 45px;
-
-    padding: 0 22px;
-
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-
-    background: var(--comments-accent) !important;
-
-    color: #fff !important;
-
-    border: none !important;
-
-    border-radius: 13px !important;
-
-    font-size: 14px;
-
-    font-weight: bold;
-
-    cursor: pointer;
-
-    transition: background .2s, transform .2s;
+.st-form textarea {
+    display:block;
+    width:100%;
+    min-height:112px;
+    padding:14px;
+    border:1px solid var(--line);
+    border-radius:13px;
+    background:var(--card2);
+    color:var(--text);
+    font:inherit;
+    font-size:15px;
+    line-height:1.8;
+    resize:vertical;
+    outline:none;
 }
 
-.comment-submit:hover {
-    background: #ff202d !important;
+.st-form textarea:focus {
+    border-color:var(--accent);
+    box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 16%,transparent);
 }
 
-.comment-submit:active {
-    transform: scale(.97);
+.st-form-foot {
+    display:flex;
+    align-items:center;
+    justify-content:space-between;
+    gap:10px;
+    margin-top:12px;
 }
 
-/* LOGIN MESSAGE */
-
-.comment-login {
-    margin-top: 25px;
-
-    padding: 20px;
-
-    background: #151515;
-
-    border: 1px solid var(--comments-border);
-
-    border-radius: 17px;
-
-    color: #aaa;
-
-    text-align: center;
-
-    font-size: 14px;
+.st-hint {
+    color:var(--muted);
+    font-size:11px;
 }
 
-/* MOBILE */
+.st-send,
+.st-back {
+    min-height:45px;
+    padding:0 18px;
+    display:inline-flex;
+    align-items:center;
+    justify-content:center;
+    border:0;
+    border-radius:12px;
+    background:linear-gradient(110deg,var(--accent),#7135b9);
+    color:#fff;
+    font-size:13px;
+    font-weight:700;
+    text-decoration:none;
+    cursor:pointer;
+}
+
+.st-login {
+    margin-top:18px;
+    padding:18px;
+    border:1px solid var(--line);
+    border-radius:15px;
+    background:var(--card);
+    text-align:center;
+    color:var(--muted);
+}
+
+.st-back-wrap {
+    margin-top:18px;
+}
+
+.st-back {
+    width:100%;
+    background:var(--card2);
+    border:1px solid var(--line);
+    color:var(--text);
+}
 
 @media(max-width:600px) {
 
-    #comments-page {
-        padding: 12px 0 30px !important;
+    #st-comments {
+        padding:13px 11px 30px;
     }
 
-    .comments-wrapper {
-        padding: 0 14px;
+    .st-title h1 {
+        font-size:20px;
     }
 
-    .comments-header {
-        padding: 13px 0 19px;
-        margin-bottom: 19px;
+    .st-card,
+    .st-form {
+        padding:14px;
     }
 
-    .comments-title h2 {
-        font-size: 21px;
+    .st-form textarea {
+        font-size:16px;
+        min-height:105px;
     }
 
-    .comments-title .comment-icon {
-        width: 39px;
-        height: 39px;
+    .st-send {
+        min-height:48px;
     }
-
-    .comment-card {
-        padding: 16px;
-
-        border-radius: 16px;
-    }
-
-    .comment-form-card {
-        padding: 16px;
-
-        margin-top: 23px;
-
-        border-radius: 17px;
-    }
-
-    .comment-textarea {
-        min-height: 105px;
-
-        font-size: 16px;
-    }
-
-    .comment-submit {
-        min-height: 48px;
-        min-width: 105px;
-    }
-
-    .comment-form-footer {
-        align-items: center;
-    }
-
-    .comments-empty {
-        padding: 30px 15px;
-    }
-
 }
 
-@media(prefers-reduced-motion: reduce) {
-
-    #comments-page * {
-        transition: none !important;
+@media(prefers-reduced-motion:reduce) {
+    #st-comments * {
+        scroll-behavior:auto!important;
+        transition:none!important;
     }
-
 }
 
 </style>
 
 </head>
 
-<body id="comments-page">
+<body>
 
-<main class="comments-wrapper">
+<main id="st-comments" class="<?= st_comment_h($theme) ?>">
 
-    <header class="comments-header">
+<div class="st-wrap">
 
-        <div class="comments-title">
+<header class="st-top">
 
-            <div class="comment-icon">💬</div>
+    <div class="st-title">
 
-            <h2>Comments</h2>
+        <div class="st-icon">💬</div>
 
+        <div>
+            <h1>Comments</h1>
+
+            <?php if ($caption !== ''): ?>
+                <p class="st-sub"><?= st_comment_h($caption) ?></p>
+            <?php endif; ?>
         </div>
 
-        <div class="comments-count">
-            <?php echo count($comments); ?> Comments
-        </div>
+    </div>
 
-    </header>
+    <span class="st-count">
+        <?= count($comments) ?> Comments
+    </span>
 
-    <?php if ($sent): ?>
+</header>
 
-        <div class="comment-success">
-            ✓ Your comment was published successfully.
-        </div>
+<?php if ($success !== ''): ?>
+    <div class="st-alert ok"><?= st_comment_h($success) ?></div>
+<?php endif; ?>
 
-    <?php endif; ?>
+<?php if ($error !== ''): ?>
+    <div class="st-alert err"><?= st_comment_h($error) ?></div>
+<?php endif; ?>
 
-    <?php if ($error !== ""): ?>
+<section class="st-list" id="comment-latest">
 
-        <div class="comment-error">
-            <?php echo commentEscape($error); ?>
-        </div>
+<?php if (!$comments): ?>
 
-    <?php endif; ?>
+    <div class="st-empty">
+        <div class="emoji">💬</div>
+        <h2>No comments yet</h2>
+        <p>Be the first to share your thoughts.</p>
+    </div>
 
-    <!-- COMMENTS LIST -->
+<?php else: ?>
 
-    <section class="comments-list">
+    <?php foreach ($comments as $comment):
 
-        <?php if (count($comments) > 0): ?>
+        $name = trim((string)(
+            $comment['display_username']
+            ?? $comment['saved_username']
+            ?? 'User'
+        )) ?: 'User';
 
-            <?php foreach ($comments as $comment): ?>
+        $profile = trim((string)($comment['profile_image'] ?? ''));
 
-                <?php
+        if (
+            $profile !== '' &&
+            (
+                strpos($profile, 'uploads/profile/') !== 0 ||
+                strpos($profile, '..') !== false
+            )
+        ) {
+            $profile = '';
+        }
 
-                $username = $comment["username"] ?? "User";
+        $date = trim((string)($comment['date_label'] ?? ''));
 
-                $text = $comment["text"] ?? "";
+        if ($date === '' && !empty($comment['created_at'])) {
+            $ts = strtotime((string)$comment['created_at']);
 
-                $date = $comment["date"] ?? "";
+            if ($ts !== false) {
+                $date = date('d M Y H:i', $ts);
+            }
+        }
 
-                if ($text === "") continue;
+        $owner = (int)(
+            $comment['user_id']
+            ?? $comment['legacy_user_id']
+            ?? 0
+        );
 
-                ?>
+        $canDelete = $isLoggedIn &&
+            (
+                $isAdmin ||
+                ($owner > 0 && $owner === $userId)
+            );
 
-                <article class="comment-card">
+    ?>
 
-                    <div class="comment-user">
+    <article class="st-card">
 
-                        <div class="comment-avatar">
+        <div class="st-author">
 
-                            <?php
-                            echo commentEscape(
-                                function_exists("mb_substr")
-                                ? mb_substr($username, 0, 1, "UTF-8")
-                                : substr($username, 0, 1)
-                            );
-                            ?>
+            <div class="st-avatar">
 
-                        </div>
+                <?php if ($profile !== ''): ?>
 
-                        <div class="comment-user-info">
+                    <img
+                        src="<?= st_comment_h($profile) ?>"
+                        alt=""
+                        loading="lazy"
+                        onload="this.nextElementSibling.style.display='none';"
+                        onerror="this.remove();"
+                    >
 
-                            <span class="comment-username">
-                                <?php echo commentEscape($username); ?>
-                            </span>
+                <?php endif; ?>
 
-                            <span class="comment-date">
-                                <?php echo commentEscape($date); ?>
-                            </span>
-
-                        </div>
-
-                    </div>
-
-                    <p class="comment-text">
-                        <?php echo commentEscape($text); ?>
-                    </p>
-
-                </article>
-
-            <?php endforeach; ?>
-
-        <?php else: ?>
-
-            <div class="comments-empty">
-
-                <div class="comments-empty-icon">💬</div>
-
-                <h3>No comments yet</h3>
-
-                <p>Be the first to share your thoughts.</p>
+                <span>
+                    <?= st_comment_h(st_comment_initial($name)) ?>
+                </span>
 
             </div>
+
+            <div class="st-user">
+
+                <span class="st-name">
+                    <?= st_comment_h($name) ?>
+                </span>
+
+                <span class="st-date">
+                    <?= st_comment_h($date) ?>
+                </span>
+
+            </div>
+
+        </div>
+
+        <p class="st-body">
+            <?= st_comment_h($comment['content'] ?? '') ?>
+        </p>
+
+        <?php if ($canDelete): ?>
+
+            <form method="post"
+                  onsubmit="return confirm('Delete this comment?')">
+
+                <input type="hidden"
+                       name="csrf_token"
+                       value="<?= st_comment_h($csrf) ?>">
+
+                <input type="hidden" name="action" value="delete">
+
+                <input type="hidden"
+                       name="comment_id"
+                       value="<?= (int)$comment['id'] ?>">
+
+                <button class="st-delete" type="submit">
+                    Delete comment
+                </button>
+
+            </form>
 
         <?php endif; ?>
 
-    </section>
+    </article>
 
-    <!-- COMMENT FORM -->
+    <?php endforeach; ?>
 
-    <?php if ($currentUser): ?>
+<?php endif; ?>
 
-        <form method="post" class="comment-form-card">
+</section>
 
-            <h3 class="comment-form-title">
-                Write a comment
-            </h3>
+<?php if ($isLoggedIn): ?>
 
-            <textarea
-                class="comment-textarea"
-                name="comment"
-                placeholder="Share your thoughts..."
-                maxlength="2000"
-                required
-            ></textarea>
+    <form method="post" class="st-form">
 
-            <div class="comment-form-footer">
+        <h2>Write a comment</h2>
 
-                <span class="comment-hint">
-                    Keep it respectful.
-                </span>
+        <input type="hidden"
+               name="csrf_token"
+               value="<?= st_comment_h($csrf) ?>">
 
-                <button
-                    type="submit"
-                    class="comment-submit"
-                >
-                    Send Comment
-                </button>
+        <input type="hidden" name="action" value="add">
 
-            </div>
+        <textarea
+            name="comment"
+            maxlength="2000"
+            placeholder="Share your thoughts..."
+            required
+        ></textarea>
 
-        </form>
+        <div class="st-form-foot">
 
-    <?php else: ?>
+            <span class="st-hint">
+                Maximum 2,000 characters
+            </span>
 
-        <div class="comment-login">
-            Login to join the conversation.
+            <button class="st-send" type="submit">
+                Send Comment
+            </button>
+
         </div>
 
-    <?php endif; ?>
+    </form>
 
+<?php else: ?>
+
+    <div class="st-login">
+        Log in to join the conversation.
+    </div>
+
+<?php endif; ?>
+
+<div class="st-back-wrap">
+    <a class="st-back" href="index.php">
+        ← Back to Library
+    </a>
+</div>
+
+</div>
 </main>
 
 </body>

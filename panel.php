@@ -807,9 +807,10 @@ body .container > a.panel-item:last-child {
     </p>
 
     <form
-        class="profile-photo-form"
-        method="post"
-        enctype="multipart/form-data"
+    class="profile-photo-form"
+    action="profile-photo.php"
+    method="post"
+    enctype="multipart/form-data"
     >
 
         <input

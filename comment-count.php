@@ -1,54 +1,68 @@
-﻿<?php
-declare(strict_types=1);
+﻿
+<?php
 
 require_once __DIR__ . '/auth.php';
 
 header('Content-Type: text/plain; charset=UTF-8');
 
-$ref = trim((string)($_GET['id'] ?? $_GET['file'] ?? ''));
+$ref = trim(
+    (string)($_GET['id'] ?? $_GET['file'] ?? '')
+);
 
-if ($ref === '' || strlen($ref) > 255) {
+if (
+    $ref === '' ||
+    strlen($ref) > 255 ||
+    strpos($ref, "\0") !== false
+) {
     echo '0';
     exit;
 }
 
 try {
 
-    $videoQuery = $pdo->prepare(
+    $video = $pdo->prepare(
         'SELECT id, file
          FROM videos
          WHERE id = ? OR file = ?
          LIMIT 1'
     );
 
-    $videoQuery->execute([$ref, $ref]);
-    $video = $videoQuery->fetch(PDO::FETCH_ASSOC);
+    $video->execute([$ref, $ref]);
 
-    if (!$video) {
+    $row = $video->fetch(PDO::FETCH_ASSOC);
+
+    if (!$row) {
         echo '0';
         exit;
     }
 
-    $countQuery = $pdo->prepare(
+    $count = $pdo->prepare(
         'SELECT COUNT(*)
          FROM comments
-         WHERE video_ref = ?
-            OR video_id = ?
+         WHERE
+            video_id = ?
+            OR video_ref = ?
+            OR video_ref = ?
             OR video_file = ?'
     );
 
-    $countQuery->execute([
-        $video['id'],
-        $video['id'],
-        $video['file']
+    $count->execute([
+        (string)$row['id'],
+        (string)$row['id'],
+        (string)$row['file'],
+        (string)$row['file']
     ]);
 
-    echo (string)(int)$countQuery->fetchColumn();
+    echo (string)(int)$count->fetchColumn();
 
 } catch (Throwable $e) {
 
-    error_log('[SoundTube Comment Count] ' . $e->getMessage());
+    error_log(
+        '[SoundTube Comment Count] ' . $e->getMessage()
+    );
 
     http_response_code(500);
     echo '0';
 }
+
+?>
