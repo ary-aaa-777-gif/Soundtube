@@ -1,64 +1,119 @@
+
 <?php
-require_once __DIR__ . '/auth.php';
+require_once __DIR__ . "/auth.php";
 
 if (!$isLoggedIn) {
-    header('Location: login.php');
+    header("Location: login.php");
     exit;
 }
 
-if (($currentUser['role'] ?? '') !== 'admin') {
+if (($currentUser["role"] ?? "") !== "admin") {
     http_response_code(403);
-    exit('Access Denied');
+    exit("Access Denied");
 }
 
-$username = trim((string)($_GET['username'] ?? ''));
-if ($username === '' || $username === (string)$currentUser['username']) {
-    header('Location: users.php');
+if ($_SERVER["REQUEST_METHOD"] !== "POST") {
+    http_response_code(405);
+    header("Allow: POST");
+    exit("Method not allowed.");
+}
+
+$token = (string)($_POST["csrf_token"] ?? "");
+$sessionToken = (string)($_SESSION["csrf_admin_actions"] ?? "");
+
+if (
+    $token === "" ||
+    $sessionToken === "" ||
+    !hash_equals($sessionToken, $token)
+) {
+    http_response_code(403);
+    exit("Invalid request.");
+}
+
+$username = trim((string)($_POST["username"] ?? ""));
+
+if (
+    $username === "" ||
+    $username === (string)$currentUser["username"]
+) {
+    header("Location: users.php");
     exit;
 }
 
 try {
-    $find = $pdo->prepare('SELECT id FROM users WHERE username = ? LIMIT 1');
+    $find = $pdo->prepare(
+        "SELECT id, role
+         FROM users
+         WHERE username = ?
+         LIMIT 1"
+    );
+
     $find->execute([$username]);
-    $targetId = $find->fetchColumn();
 
-    if ($targetId !== false) {
-        $targetId = (int)$targetId;
+    $target = $find->fetch(PDO::FETCH_ASSOC);
 
-        // Remove the account from the legacy shadow first, so auth.php cannot
-        // auto-import it again if the database deletion succeeds.
-        $userFile = __DIR__ . '/users.json';
-        if (is_file($userFile) && is_readable($userFile) && is_writable($userFile)) {
-            $jsonUsers = json_decode((string)file_get_contents($userFile), true);
-            if (is_array($jsonUsers)) {
-                $jsonUsers = array_values(array_filter($jsonUsers, static function ($user) use ($targetId) {
-                    return !is_array($user) || (string)($user['id'] ?? '') !== (string)$targetId;
-                }));
-                $jsonSaved = file_put_contents(
-                    $userFile,
-                    json_encode($jsonUsers, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE),
-                    LOCK_EX
-                );
-                if ($jsonSaved === false) {
-                    throw new RuntimeException('امکان به‌روزرسانی فایل موقت کاربران وجود ندارد؛ حذف حساب انجام نشد.');
-                }
+    if ($target) {
+        $targetId = (int)$target["id"];
+
+        /*
+         * Prevent deleting the last administrator.
+         */
+        if ($target["role"] === "admin") {
+            $adminCount = (int)$pdo->query(
+                "SELECT COUNT(*)
+                 FROM users
+                 WHERE role = 'admin'"
+            )->fetchColumn();
+
+            if ($adminCount <= 1) {
+                header("Location: users.php?status=last_admin");
+                exit;
             }
         }
 
-        // Preserve historical comments while detaching the deleted account.
-        $detach = $pdo->prepare('UPDATE comments SET user_id = NULL, legacy_user_id = ? WHERE user_id = ?');
-        $detach->execute([$targetId, $targetId]);
+        $pdo->beginTransaction();
 
-        // Foreign keys cascade the account's private likes/saves and null the
-        // uploader reference on media; the media files themselves are untouched.
-        $delete = $pdo->prepare('DELETE FROM users WHERE id = ?');
+        /*
+         * Preserve historical comments but detach
+         * the deleted user's account relationship.
+         */
+        $detachComments = $pdo->prepare(
+            "UPDATE comments
+             SET user_id = NULL,
+                 legacy_user_id = ?
+             WHERE user_id = ?"
+        );
+
+        $detachComments->execute([
+            $targetId,
+            $targetId
+        ]);
+
+        /*
+         * Foreign keys remove likes, saves and watch
+         * history. Media files are not deleted.
+         */
+        $delete = $pdo->prepare(
+            "DELETE FROM users
+             WHERE id = ?
+             LIMIT 1"
+        );
+
         $delete->execute([$targetId]);
+
+        $pdo->commit();
     }
-} catch (Throwable $exception) {
-    error_log('[Soundtube Delete User] ' . $exception->getMessage());
+
+} catch (Throwable $e) {
+    if ($pdo->inTransaction()) {
+        $pdo->rollBack();
+    }
+
+    error_log("[SoundTube Delete User] " . $e->getMessage());
+
     http_response_code(500);
-    exit('خطا هنگام حذف حساب کاربری.');
+    exit("Could not delete user.");
 }
 
-header('Location: users.php');
+header("Location: users.php");
 exit;

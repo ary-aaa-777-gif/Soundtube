@@ -414,6 +414,6 @@ if (!in_array(
 
 </div>
 </main>
-
+<?php include __DIR__ . "/panel-player.php"; ?>
 </body>
 </html>

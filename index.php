@@ -2404,7 +2404,7 @@ document.addEventListener("click", function(event){
 
 
 
-
+<?php include __DIR__ . "/panel-player.php"; ?>
 <?php include "bottom-nav.php"; ?>
 
 

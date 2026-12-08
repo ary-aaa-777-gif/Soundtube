@@ -1,420 +1,211 @@
 
 <?php
 /**
- * SoundTube authentication bridge.
- * MySQL is authoritative for account identity and profile photos.
+ * SoundTube Authentication
+ * MySQL is the only source of account and relationship data.
  */
 
 $isHttps = (
-    !empty($_SERVER['HTTPS']) &&
-    strtolower((string)$_SERVER['HTTPS']) !== 'off'
-) || (
-    isset($_SERVER['SERVER_PORT']) &&
-    (int)$_SERVER['SERVER_PORT'] === 443
+    (!empty($_SERVER["HTTPS"]) &&
+        strtolower((string)$_SERVER["HTTPS"]) !== "off") ||
+    (
+        isset($_SERVER["SERVER_PORT"]) &&
+        (int)$_SERVER["SERVER_PORT"] === 443
+    )
 );
 
 if (session_status() !== PHP_SESSION_ACTIVE) {
 
-    ini_set('session.use_strict_mode', '1');
-    ini_set('session.use_only_cookies', '1');
+    ini_set("session.use_strict_mode", "1");
+    ini_set("session.use_only_cookies", "1");
 
     session_set_cookie_params([
-        'lifetime' => 0,
-        'path' => '/',
-        'domain' => '',
-        'secure' => $isHttps,
-        'httponly' => true,
-        'samesite' => 'Lax'
+        "lifetime" => 0,
+        "path" => "/",
+        "domain" => "",
+        "secure" => $isHttps,
+        "httponly" => true,
+        "samesite" => "Lax"
     ]);
 
     session_start();
 }
 
-require_once __DIR__ . '/db.php';
-
-$userFile = __DIR__ . '/users.json';
+require_once __DIR__ . "/db.php";
 
 $currentUser = null;
-$users = [];
+$isLoggedIn = false;
 
-/* Read legacy JSON safely */
+/*
+|--------------------------------------------------------------------------
+| Load user from MySQL
+|--------------------------------------------------------------------------
+*/
 
-if (is_file($userFile) && is_readable($userFile)) {
-
-    $legacyUsers = json_decode(
-        (string)file_get_contents($userFile),
-        true
-    );
-
-    if (is_array($legacyUsers)) {
-        $users = $legacyUsers;
-    }
-}
-
-/* Find legacy user */
-
-$findLegacyById = static function ($id) use (&$users) {
-
-    foreach ($users as $legacyUser) {
-
-        if (
-            is_array($legacyUser) &&
-            isset($legacyUser['id']) &&
-            (string)$legacyUser['id'] === (string)$id
-        ) {
-            return $legacyUser;
-        }
-    }
-
-    return null;
-};
-
-/* Ensure legacy account exists in MySQL */
-
-$ensureDatabaseUser = static function (PDO $pdo, array $legacyUser) {
-
-    $id = (int)($legacyUser['id'] ?? 0);
-
-    $username = trim(
-        (string)($legacyUser['username'] ?? '')
-    );
-
-    $passwordHash = (string)(
-        $legacyUser['password']
-        ?? $legacyUser['password_hash']
-        ?? ''
-    );
-
-    if ($id <= 0 || $username === '' || $passwordHash === '') {
-        return false;
-    }
-
-    $check = $pdo->prepare(
-        'SELECT id, username FROM users WHERE id = ? LIMIT 1'
-    );
-
-    $check->execute([$id]);
-
-    $existing = $check->fetch();
-
-    if (is_array($existing)) {
-
-        return strcasecmp(
-            (string)$existing['username'],
-            $username
-        ) === 0;
-    }
-
-    $token = (string)($legacyUser['token'] ?? '');
-
-    $tokenHash = $token !== ''
-        ? hash('sha256', $token)
-        : null;
-
-    $profileImage = trim(
-        (string)($legacyUser['profile_image'] ?? '')
-    );
-
-    $insert = $pdo->prepare(
-        'INSERT INTO users
-        (
-            id,
-            username,
-            password_hash,
-            role,
-            profile_image,
-            remember_token_hash
-        )
-        VALUES (?, ?, ?, ?, ?, ?)'
-    );
-
-    $insert->execute([
-        $id,
-        $username,
-        $passwordHash,
-        (string)($legacyUser['role'] ?? 'user'),
-        $profileImage !== '' ? $profileImage : null,
-        $tokenHash
-    ]);
-
-    return true;
-};
-
-/* Load account from MySQL */
-
-$loadDatabaseUser = static function (PDO $pdo, $id) {
+$loadUser = static function (PDO $pdo, int $userId): ?array {
 
     $stmt = $pdo->prepare(
-        'SELECT id, username, role, profile_image
+        "SELECT
+            id,
+            username,
+            role,
+            profile_image
          FROM users
          WHERE id = ?
-         LIMIT 1'
+         LIMIT 1"
     );
 
-    $stmt->execute([(int)$id]);
+    $stmt->execute([$userId]);
 
-    $row = $stmt->fetch();
+    $user = $stmt->fetch(PDO::FETCH_ASSOC);
 
-    return is_array($row) ? $row : null;
+    return is_array($user) ? $user : null;
 };
 
 try {
 
-    /* Existing session */
+    /*
+    |--------------------------------------------------------------------------
+    | Existing session
+    |--------------------------------------------------------------------------
+    */
 
-    if (isset($_SESSION['user_id'])) {
+    if (!empty($_SESSION["user_id"])) {
 
-        $sessionId = (int)$_SESSION['user_id'];
+        $sessionUserId = (int)$_SESSION["user_id"];
 
-        $dbUser = $loadDatabaseUser($pdo, $sessionId);
-
-        if ($dbUser === null) {
-
-            $legacyUser = $findLegacyById($sessionId);
-
-            if (
-                is_array($legacyUser) &&
-                $ensureDatabaseUser($pdo, $legacyUser)
-            ) {
-                $dbUser = $loadDatabaseUser($pdo, $sessionId);
-            }
+        if ($sessionUserId > 0) {
+            $currentUser = $loadUser($pdo, $sessionUserId);
         }
 
-        if ($dbUser !== null) {
-
-            $currentUser = $dbUser;
-
-            if (!empty($_COOKIE['remember_token'])) {
-
-                $cookieToken = (string)$_COOKIE['remember_token'];
-
-                $legacyUser = $findLegacyById($sessionId);
-
-                if (
-                    is_array($legacyUser) &&
-                    !empty($legacyUser['token']) &&
-                    hash_equals(
-                        (string)$legacyUser['token'],
-                        $cookieToken
-                    )
-                ) {
-
-                    $update = $pdo->prepare(
-                        'UPDATE users
-                         SET remember_token_hash = ?
-                         WHERE id = ?'
-                    );
-
-                    $update->execute([
-                        hash('sha256', $cookieToken),
-                        $sessionId
-                    ]);
-                }
-            }
-
-        } else {
+        if ($currentUser === null) {
 
             unset(
-                $_SESSION['user_id'],
-                $_SESSION['username'],
-                $_SESSION['role']
+                $_SESSION["user_id"],
+                $_SESSION["username"],
+                $_SESSION["role"]
             );
         }
     }
 
-    /* Remember token */
+    /*
+    |--------------------------------------------------------------------------
+    | Remember me
+    |--------------------------------------------------------------------------
+    */
 
     if (
         $currentUser === null &&
-        !empty($_COOKIE['remember_token'])
+        !empty($_COOKIE["remember_token"])
     ) {
 
-        $cookieToken = (string)$_COOKIE['remember_token'];
+        $cookieToken = (string)$_COOKIE["remember_token"];
 
-        $tokenHash = hash('sha256', $cookieToken);
+        if (
+            strlen($cookieToken) >= 32 &&
+            strlen($cookieToken) <= 128
+        ) {
 
-        $stmt = $pdo->prepare(
-            'SELECT id, username, role, profile_image
-             FROM users
-             WHERE remember_token_hash = ?
-             LIMIT 1'
-        );
+            $tokenHash = hash("sha256", $cookieToken);
 
-        $stmt->execute([$tokenHash]);
+            $stmt = $pdo->prepare(
+                "SELECT
+                    id,
+                    username,
+                    role,
+                    profile_image
+                 FROM users
+                 WHERE remember_token_hash = ?
+                 LIMIT 1"
+            );
 
-        $currentUser = $stmt->fetch() ?: null;
+            $stmt->execute([$tokenHash]);
 
-        /* Legacy remember token compatibility */
+            $rememberedUser = $stmt->fetch(PDO::FETCH_ASSOC);
 
-        if ($currentUser === null) {
+            if (is_array($rememberedUser)) {
 
-            foreach ($users as $legacyUser) {
+                session_regenerate_id(true);
 
-                if (
-                    is_array($legacyUser) &&
-                    !empty($legacyUser['token']) &&
-                    hash_equals(
-                        (string)$legacyUser['token'],
-                        $cookieToken
-                    )
-                ) {
+                $currentUser = $rememberedUser;
 
-                    if ($ensureDatabaseUser($pdo, $legacyUser)) {
-
-                        $legacyId = (int)$legacyUser['id'];
-
-                        $update = $pdo->prepare(
-                            'UPDATE users
-                             SET remember_token_hash = ?
-                             WHERE id = ?'
-                        );
-
-                        $update->execute([
-                            $tokenHash,
-                            $legacyId
-                        ]);
-
-                        $currentUser = $loadDatabaseUser(
-                            $pdo,
-                            $legacyId
-                        );
-                    }
-
-                    break;
-                }
+                $_SESSION["user_id"] = (int)$currentUser["id"];
+                $_SESSION["username"] = (string)$currentUser["username"];
+                $_SESSION["role"] = (string)$currentUser["role"];
             }
-        }
-
-        if ($currentUser !== null) {
-
-            session_regenerate_id(true);
-
-            $_SESSION['user_id'] = (int)$currentUser['id'];
-            $_SESSION['username'] = (string)$currentUser['username'];
-            $_SESSION['role'] = (string)$currentUser['role'];
         }
     }
 
-    /* Legacy favourite fields */
+    /*
+    |--------------------------------------------------------------------------
+    | Load all user relationships from MySQL
+    |--------------------------------------------------------------------------
+    */
 
     if ($currentUser !== null) {
 
-        $legacyUser = $findLegacyById($currentUser['id']);
+        $userId = (int)$currentUser["id"];
 
-        if (is_array($legacyUser)) {
+        $relations = [
+            "liked_videos" => [
+                "table" => "user_video_likes",
+                "column" => "video_ref"
+            ],
 
-            $currentUser['liked_videos'] =
-                $legacyUser['liked_videos']
-                ?? $legacyUser['liked']
-                ?? [];
+            "saved_videos" => [
+                "table" => "user_video_saves",
+                "column" => "video_ref"
+            ],
 
-            $currentUser['saved_videos'] =
-                $legacyUser['saved_videos']
-                ?? $legacyUser['saved']
-                ?? [];
+            "liked_music" => [
+                "table" => "user_music_likes",
+                "column" => "music_ref"
+            ],
 
-            $currentUser['liked_music'] =
-                $legacyUser['liked_music'] ?? [];
+            "saved_music" => [
+                "table" => "user_music_saves",
+                "column" => "music_ref"
+            ]
+        ];
 
-            $currentUser['saved_music'] =
-                $legacyUser['saved_music'] ?? [];
+        foreach ($relations as $field => $relation) {
 
-            /*
-             * Important:
-             * MySQL profile_image wins.
-             * JSON is only a fallback for older accounts.
-             */
+            $table = $relation["table"];
+            $column = $relation["column"];
 
-            if (
-                empty($currentUser['profile_image']) &&
-                !empty($legacyUser['profile_image'])
-            ) {
-                $currentUser['profile_image'] =
-                    (string)$legacyUser['profile_image'];
-            }
+            $stmt = $pdo->prepare(
+                "SELECT `$column`
+                 FROM `$table`
+                 WHERE user_id = ?
+                 ORDER BY created_at ASC"
+            );
 
-        } else {
+            $stmt->execute([$userId]);
 
-            $relations = [
-
-                'liked_videos' => [
-                    'user_video_likes',
-                    'video_ref'
-                ],
-
-                'saved_videos' => [
-                    'user_video_saves',
-                    'video_ref'
-                ],
-
-                'liked_music' => [
-                    'user_music_likes',
-                    'music_ref'
-                ],
-
-                'saved_music' => [
-                    'user_music_saves',
-                    'music_ref'
-                ]
-            ];
-
-            foreach ($relations as $field => $info) {
-
-                $stmt = $pdo->prepare(
-                    'SELECT `' . $info[1] . '`
-                     FROM `' . $info[0] . '`
-                     WHERE user_id = ?
-                     ORDER BY created_at ASC'
-                );
-
-                $stmt->execute([
-                    (int)$currentUser['id']
-                ]);
-
-                $currentUser[$field] = array_map(
-                    'strval',
-                    $stmt->fetchAll(PDO::FETCH_COLUMN)
-                );
-            }
+            $currentUser[$field] = array_map(
+                "strval",
+                $stmt->fetchAll(PDO::FETCH_COLUMN)
+            );
         }
 
-        foreach (
-            [
-                'liked_videos',
-                'saved_videos',
-                'liked_music',
-                'saved_music'
-            ] as $field
-        ) {
+        $_SESSION["user_id"] = $userId;
+        $_SESSION["username"] = (string)$currentUser["username"];
+        $_SESSION["role"] = (string)$currentUser["role"];
 
-            if (
-                !isset($currentUser[$field]) ||
-                !is_array($currentUser[$field])
-            ) {
-                $currentUser[$field] = [];
-            }
-        }
-
-        $_SESSION['user_id'] = (int)$currentUser['id'];
-
-        $_SESSION['username'] =
-            (string)$currentUser['username'];
-
-        $_SESSION['role'] =
-            (string)$currentUser['role'];
+        $isLoggedIn = true;
     }
 
 } catch (Throwable $exception) {
 
-    error_log('[Soundtube Auth] ' . $exception->getMessage());
+    error_log(
+        "[SoundTube Auth] " . $exception->getMessage()
+    );
 
     http_response_code(500);
 
     exit(
-        'خطا در بررسی حساب کاربری. تنظیمات دیتابیس را بررسی کن.'
+        "خطا در بررسی حساب کاربری. اتصال و ساختار دیتابیس را بررسی کن."
     );
 }
-
-$isLoggedIn = $currentUser !== null;
 
 ?>

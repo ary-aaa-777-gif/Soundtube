@@ -1214,6 +1214,6 @@ document.addEventListener("click", function(event) {
 });
 
 </script>
-
+<?php include __DIR__ . "/panel-player.php"; ?>
 </body>
 </html>

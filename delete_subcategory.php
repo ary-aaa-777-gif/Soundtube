@@ -1,105 +1,60 @@
-﻿<?php
+﻿
+<?php
+require_once __DIR__ . "/auth.php";
 
+if (!$isLoggedIn || ($currentUser["role"] ?? "") !== "admin") {
+    http_response_code(403);
+    exit("Access Denied");
+}
 
-$categoryFile = "categories.json";
+if ($_SERVER["REQUEST_METHOD"] !== "POST") {
+    http_response_code(405);
+    exit("Method not allowed.");
+}
 
+$token = (string)($_POST["csrf_token"] ?? "");
+$sessionToken = (string)($_SESSION["csrf_settings"] ?? "");
 
+if (
+    $token === "" ||
+    $sessionToken === "" ||
+    !hash_equals($sessionToken, $token)
+) {
+    header("Location: settings.php?status=csrf");
+    exit;
+}
 
-if(
-    !isset($_POST["category"]) ||
-    !isset($_POST["subcategory"])
-){
+$category = trim((string)($_POST["category"] ?? ""));
+$subcategory = trim((string)($_POST["subcategory"] ?? ""));
 
+if ($category === "" || $subcategory === "") {
     header("Location: settings.php");
     exit;
-
 }
 
-
-
-
-
-$category = $_POST["category"];
-
-$subcategory = $_POST["subcategory"];
-
-
-
-
-
-
-
-if(file_exists($categoryFile)){
-
-
-    $categories = json_decode(
-
-        file_get_contents($categoryFile),
-
-        true
-
+try {
+    $stmt = $pdo->prepare(
+        "DELETE child
+         FROM categories AS child
+         INNER JOIN categories AS parent
+            ON parent.id = child.parent_id
+         WHERE parent.name = ?
+           AND parent.parent_id IS NULL
+           AND child.name = ?
+         LIMIT 1"
     );
 
+    $stmt->execute([
+        $category,
+        $subcategory
+    ]);
 
-}
-else{
+} catch (Throwable $e) {
+    error_log("[SoundTube Delete Subcategory] " . $e->getMessage());
 
-
-    $categories = [];
-
-
-}
-
-
-
-
-
-
-
-if(
-    isset($categories[$category]["children"][$subcategory])
-){
-
-
-
-    unset(
-
-        $categories[$category]["children"][$subcategory]
-
-    );
-
-
-
+    header("Location: settings.php?status=error");
+    exit;
 }
 
-
-
-
-
-
-file_put_contents(
-
-    $categoryFile,
-
-    json_encode(
-
-        $categories,
-
-        JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE
-
-    )
-
-);
-
-
-
-
-
-
-header("Location: settings.php");
-
+header("Location: settings.php?status=subcategory_deleted");
 exit;
-
-
-
-?>
