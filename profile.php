@@ -72,9 +72,7 @@ body {
     -webkit-tap-highlight-color: transparent;
 }
 
-body {
-    padding-top: 105px !important;
-}
+
 
 .profile-page {
     width: 100%;
@@ -306,7 +304,7 @@ body {
 
 <div class="profile-page">
 
-    <?php include __DIR__ . "/panel-player.php"; ?>
+   
 
     <header class="profile-header">
         <h1>Profile Picture</h1>

@@ -1,4 +1,3 @@
-
 <?php
 require_once __DIR__ . "/auth.php";
 
@@ -36,14 +35,9 @@ $directory = __DIR__
     . DIRECTORY_SEPARATOR . "uploads"
     . DIRECTORY_SEPARATOR . "profile";
 
-/*
-|--------------------------------------------------------------------------
-| DELETE PROFILE PICTURE
-|--------------------------------------------------------------------------
-*/
+/* DELETE PROFILE PICTURE */
 
 if (isset($_POST["delete_profile_photo"])) {
-
     try {
         $stmt = $pdo->prepare(
             "SELECT profile_image
@@ -53,7 +47,6 @@ if (isset($_POST["delete_profile_photo"])) {
         );
 
         $stmt->execute([$userId]);
-
         $oldImage = (string)($stmt->fetchColumn() ?: "");
 
         $update = $pdo->prepare(
@@ -76,9 +69,7 @@ if (isset($_POST["delete_profile_photo"])) {
             $check->execute([$userId]);
 
             if (!$check->fetchColumn()) {
-                profileActionRedirect(
-                    "Could not identify your account."
-                );
+                profileActionRedirect("Could not identify your account.");
             }
         }
 
@@ -119,16 +110,15 @@ if (isset($_POST["delete_profile_photo"])) {
     }
 }
 
-/*
-|--------------------------------------------------------------------------
-| UPLOAD PROFILE PICTURE
-|--------------------------------------------------------------------------
-*/
+/* UPLOAD PROFILE PICTURE */
 
-if (!isset($_POST["update_profile_photo"])) {
-    http_response_code(400);
-    exit("Invalid profile action.");
-}
+/*
+ * قبلاً آپلود فقط زمانی قبول می‌شد که نام دکمه ارسال
+ * داخل درخواست POST وجود داشته باشد.
+ * بعضی روش‌های ارسال فرم این مقدار را نمی‌فرستند.
+ *
+ * در نسخه جدید وجود فایل profile_picture برای تشخیص آپلود کافی است.
+ */
 
 if (
     !isset($_FILES["profile_picture"]) ||
@@ -205,10 +195,14 @@ if (
     );
 }
 
-$filename = "avatar_"
-    . bin2hex(random_bytes(16))
-    . "."
-    . $allowedTypes[$mime];
+try {
+    $filename = "avatar_"
+        . bin2hex(random_bytes(16))
+        . "."
+        . $allowedTypes[$mime];
+} catch (Throwable $e) {
+    profileActionRedirect("Could not prepare the image. Please try again.");
+}
 
 $destination = $directory
     . DIRECTORY_SEPARATOR
@@ -252,10 +246,7 @@ try {
         $userId
     ]);
 
-    /*
-     * Remove the previous local image only after
-     * the database update has succeeded.
-     */
+    /* حذف عکس قبلی پس از ذخیره موفق عکس جدید */
 
     $oldImage = trim((string)$oldImage);
 

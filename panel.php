@@ -68,9 +68,7 @@ body {
     -webkit-tap-highlight-color: transparent;
 }
 
-body {
-    padding-top: 105px !important;
-}
+
 
 .panel-page {
     width: 100%;
@@ -302,7 +300,7 @@ body {
 
 <div class="panel-page">
 
-    <?php include __DIR__ . "/panel-player.php"; ?>
+    
 
     <section class="panel-profile">
 

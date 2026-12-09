@@ -919,7 +919,6 @@ window.musicPlaylistContext = <?php echo json_encode($playerContext); ?>;
 </script>
 
 <script src="music.js"></script>
-<script src="music-persistence.js"></script>
 
 <script>
 
